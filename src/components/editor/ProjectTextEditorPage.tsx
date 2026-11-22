@@ -1,7 +1,11 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
 import { projectsData as initialProjectsData } from '../../data/projectsData';
 import { Project, MediaItem, StructuredSection, SubSection, ProjectSpec } from '../../types/project';
-import { ProjectModal } from '../ProjectModal';
+import { useTheme } from '../../context/ThemeContext';
+import { POSTER_VERSION } from '../../canvas/ModelPreloadManager';
+import { BackgroundGrid } from '../BackgroundGrid';
+import { CompanyLogo } from '../CompanyLogo';
+import { ModelViewer } from '../../canvas/ModelViewer';
 import { serializeProjectsData } from './serializeProjectsData';
 import {
   ArrowLeft,
@@ -9,7 +13,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Check,
-  Eye,
   RotateCcw,
   Copy,
   Plus,
@@ -19,7 +22,12 @@ import {
   Search,
   CheckCircle2,
   Circle,
-  FileCode2,
+  Sun,
+  Moon,
+  ArrowUpRight,
+  ExternalLink,
+  Box,
+  SlidersHorizontal,
 } from 'lucide-react';
 
 function cloneProjects(list: Project[]): Project[] {
@@ -34,13 +42,54 @@ function moveItem<T>(arr: T[], from: number, to: number): T[] {
   return copy;
 }
 
-const SECTION_INPUT_CLASS =
-  'w-full rounded-lg bg-slate-950/90 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500';
-const SECTION_TEXTAREA_CLASS =
-  'w-full rounded-lg bg-slate-950/90 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 leading-relaxed focus:outline-none focus:ring-2 focus:ring-blue-500 resize-y';
-const LABEL_CLASS = 'block font-mono text-[11px] uppercase tracking-wider text-slate-400 mb-1.5';
+interface AutoTextareaProps extends React.TextareaHTMLAttributes<HTMLTextAreaElement> {
+  value: string;
+}
+
+/**
+ * Auto-growing inline textarea that mirrors exact site typography and wraps cleanly
+ * across project switches and viewport resizes.
+ */
+const AutoTextarea: React.FC<AutoTextareaProps> = ({ value, className = '', ...rest }) => {
+  const ref = useRef<HTMLTextAreaElement | null>(null);
+
+  const syncHeight = useCallback(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = '0px';
+    el.style.height = `${el.scrollHeight}px`;
+  }, []);
+
+  useLayoutEffect(() => {
+    syncHeight();
+  }, [value, syncHeight]);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(syncHeight);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [syncHeight]);
+
+  return (
+    <textarea
+      ref={ref}
+      rows={1}
+      value={value}
+      className={`w-full bg-transparent overflow-hidden resize-none rounded-md px-1.5 -mx-1.5 py-0.5 transition-colors hover:bg-blue-500/5 focus:bg-blue-500/10 focus:outline-none focus:ring-2 focus:ring-blue-500/40 ${className}`}
+      {...rest}
+    />
+  );
+};
+
+const INLINE_INPUT_BASE =
+  'bg-transparent rounded-md px-1.5 -mx-1.5 py-0.5 transition-colors hover:bg-blue-500/5 focus:bg-blue-500/10 focus:outline-none focus:ring-2 focus:ring-blue-500/40';
 
 export const ProjectTextEditorPage: React.FC<{ onExit: () => void }> = ({ onExit }) => {
+  const { theme, toggleTheme } = useTheme();
+  const isDark = theme === 'dark';
+
   const [savedProjects, setSavedProjects] = useState<Project[]>(() =>
     cloneProjects(initialProjectsData)
   );
@@ -48,7 +97,8 @@ export const ProjectTextEditorPage: React.FC<{ onExit: () => void }> = ({ onExit
   const [activeIndex, setActiveIndex] = useState(0);
   const [searchQuery, setSearchQuery] = useState('');
   const [reviewedIds, setReviewedIds] = useState<Record<string, boolean>>({});
-  const [previewProject, setPreviewProject] = useState<Project | null>(null);
+  const [showLive3D, setShowLive3D] = useState(false);
+  const [showMetaDrawer, setShowMetaDrawer] = useState(false);
   const [newTagInput, setNewTagInput] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [statusBanner, setStatusBanner] = useState<{
@@ -60,6 +110,11 @@ export const ProjectTextEditorPage: React.FC<{ onExit: () => void }> = ({ onExit
   useEffect(() => {
     window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
   }, []);
+
+  // Reset live 3D viewer on project switch so stepping stays fast
+  useEffect(() => {
+    setShowLive3D(false);
+  }, [activeIndex]);
 
   const activeProject = projects[activeIndex] || projects[0];
 
@@ -127,7 +182,7 @@ export const ProjectTextEditorPage: React.FC<{ onExit: () => void }> = ({ onExit
     } catch (err: any) {
       setStatusBanner({
         type: 'error',
-        text: err?.message || 'Save failed — use "Copy TypeScript" to copy the file manually.',
+        text: err?.message || 'Save failed — use "Copy TS" to copy the file manually.',
       });
     } finally {
       setIsSaving(false);
@@ -181,52 +236,108 @@ export const ProjectTextEditorPage: React.FC<{ onExit: () => void }> = ({ onExit
     setNewTagInput('');
   };
 
-  const renderMediaCaptionEditors = (
-    items: MediaItem[] | undefined,
-    label: string,
-    onChangeItems: (next: MediaItem[]) => void
+  const renderEditableImageCard = (
+    img: MediaItem,
+    onChangeImg: (next: MediaItem) => void,
+    wide = false
+  ) => (
+    <div className="flex flex-col items-center gap-1.5">
+      <div
+        className={`rounded-lg overflow-hidden inline-block ${
+          wide ? 'max-w-2xl' : 'max-w-full'
+        } bg-slate-100 dark:bg-slate-800/60`}
+      >
+        <img
+          src={img.url}
+          alt={img.title || img.caption || 'Project photo'}
+          className="block max-h-80 w-auto object-contain rounded-lg mx-auto"
+          loading="lazy"
+        />
+      </div>
+      <input
+        type="text"
+        value={img.caption || img.title || ''}
+        onChange={(e) =>
+          onChangeImg({
+            ...img,
+            caption: e.target.value || undefined,
+          })
+        }
+        placeholder="Click to add photo caption…"
+        className={`${INLINE_INPUT_BASE} w-full max-w-xl text-center text-xs font-mono text-slate-500 dark:text-slate-400 placeholder:text-slate-400/70 dark:placeholder:text-slate-600`}
+      />
+    </div>
+  );
+
+  const renderSectionImages = (
+    section: StructuredSection,
+    updateSection: (updater: (prev: StructuredSection) => StructuredSection) => void
   ) => {
-    if (!items || items.length === 0) return null;
-    return (
-      <div className="space-y-2 pt-2">
-        <div className="font-mono text-[11px] uppercase tracking-wider text-slate-400">
-          {label} ({items.length})
+    const imgs = section.images;
+    if (!imgs || imgs.length === 0) return null;
+
+    const updateImg = (idx: number, next: MediaItem) => {
+      updateSection((sec) => {
+        const list = [...(sec.images || [])];
+        list[idx] = next;
+        return { ...sec, images: list };
+      });
+    };
+
+    if (section.imagesLayout === 'grid-2-1') {
+      return (
+        <div className="pt-2 space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+            {imgs.slice(0, 2).map((img, idx) => (
+              <React.Fragment key={idx}>
+                {renderEditableImageCard(img, (n) => updateImg(idx, n))}
+              </React.Fragment>
+            ))}
+          </div>
+          {imgs.length > 2 && renderEditableImageCard(imgs[2], (n) => updateImg(2, n), true)}
         </div>
-        <div className="space-y-2">
-          {items.map((item, mIdx) => (
-            <div key={mIdx} className="rounded-lg bg-slate-950/70 p-3 space-y-2">
-              <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-slate-400">
-                <span className="truncate">
-                  [{item.type}] {item.url}
-                </span>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <input
-                  type="text"
-                  value={item.title || ''}
-                  onChange={(e) => {
-                    const next = [...items];
-                    next[mIdx] = { ...next[mIdx], title: e.target.value || undefined };
-                    onChangeItems(next);
-                  }}
-                  placeholder="Optional media title"
-                  className={SECTION_INPUT_CLASS}
-                />
-                <input
-                  type="text"
-                  value={item.caption || ''}
-                  onChange={(e) => {
-                    const next = [...items];
-                    next[mIdx] = { ...next[mIdx], caption: e.target.value || undefined };
-                    onChangeItems(next);
-                  }}
-                  placeholder="Optional caption"
-                  className={SECTION_INPUT_CLASS}
-                />
-              </div>
+      );
+    }
+
+    if (section.imagesLayout === 'grid-1-2') {
+      return (
+        <div className="pt-2 space-y-4">
+          {renderEditableImageCard(imgs[0], (n) => updateImg(0, n), true)}
+          {imgs.length > 1 && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+              {imgs.slice(1).map((img, i) => (
+                <React.Fragment key={i + 1}>
+                  {renderEditableImageCard(img, (n) => updateImg(i + 1, n))}
+                </React.Fragment>
+              ))}
             </div>
-          ))}
+          )}
         </div>
+      );
+    }
+
+    if (section.imagesLayout === 'grid-2' || section.imagesLayout === 'carousel') {
+      return (
+        <div className="pt-2 space-y-2">
+          {section.imagesLayout === 'carousel' && (
+            <div className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
+              Carousel Slides ({imgs.length}) — edit captions inline
+            </div>
+          )}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+            {imgs.map((img, idx) => (
+              <React.Fragment key={idx}>
+                {renderEditableImageCard(img, (n) => updateImg(idx, n))}
+              </React.Fragment>
+            ))}
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div className="pt-2">
+        {renderEditableImageCard(imgs[0], (n) => updateImg(0, n), true)}
       </div>
     );
   };
@@ -234,58 +345,46 @@ export const ProjectTextEditorPage: React.FC<{ onExit: () => void }> = ({ onExit
   if (!activeProject) return null;
   const isCurrentDirty = Boolean(dirtyById[activeProject.id]);
   const isCurrentReviewed = Boolean(reviewedIds[activeProject.id]);
+  const posterUrl = `./posters/${activeProject.modelType}-shaded-${
+    isDark ? 'dark' : 'light'
+  }.png?v=${POSTER_VERSION}`;
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans selection:bg-blue-500 selection:text-white">
-      {/* Top Toolbar */}
-      <header className="sticky top-0 z-40 bg-slate-900/95 backdrop-blur-md px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
+    <div className="relative min-h-screen flex flex-col font-sans text-slate-900 dark:text-slate-100 selection:bg-blue-500 selection:text-white">
+      {/* Real Portfolio CAD Drafting Grid Background */}
+      <BackgroundGrid />
+
+      {/* Slim Sticky Editor Toolbar */}
+      <header className="sticky top-0 z-40 bg-slate-100/95 dark:bg-[#0c121e]/95 backdrop-blur-md px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex items-center gap-2.5">
           <button
             type="button"
             onClick={onExit}
-            className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-mono cursor-pointer inline-flex items-center gap-1.5 transition-colors"
+            className="px-3 py-1.5 rounded-lg bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-900 dark:text-slate-100 text-xs font-mono cursor-pointer inline-flex items-center gap-1.5 transition-colors"
           >
-            <ArrowLeft size={14} />
-            <span>Back to Portfolio</span>
+            <ArrowLeft size={13} />
+            <span>Portfolio</span>
           </button>
 
-          <div className="flex items-center gap-2">
-            <FileCode2 size={16} className="text-blue-400" />
-            <h1 className="text-sm font-bold font-mono text-white">
-              Project Text Editor
-            </h1>
-            <span className="hidden md:inline-block px-2 py-0.5 rounded bg-slate-800 font-mono text-[11px] text-slate-300">
-              {totalReviewedCount} / {projects.length} reviewed
-            </span>
-            {totalDirtyCount > 0 && (
-              <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 font-mono text-[11px]">
-                {totalDirtyCount} unsaved
-              </span>
-            )}
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
-          {/* Prev / Next Stepper */}
-          <div className="flex items-center gap-1 bg-slate-800/80 rounded-lg p-1">
+          <div className="flex items-center gap-1 bg-slate-200/80 dark:bg-slate-800/80 rounded-lg p-0.5 font-mono text-xs">
             <button
               type="button"
               disabled={activeIndex === 0}
               onClick={() => setActiveIndex((i) => Math.max(0, i - 1))}
-              className="p-1.5 rounded bg-slate-900/80 hover:bg-slate-700 text-slate-200 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed transition-colors"
+              className="p-1.5 rounded bg-white dark:bg-slate-900 hover:bg-blue-600 hover:text-white text-slate-700 dark:text-slate-200 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed transition-colors"
               aria-label="Previous project"
               title="Previous project"
             >
               <ChevronLeft size={14} />
             </button>
-            <span className="px-2 text-[11px] text-slate-300">
+            <span className="px-2 text-[11px] font-semibold text-slate-700 dark:text-slate-200">
               {activeIndex + 1} / {projects.length}
             </span>
             <button
               type="button"
               disabled={activeIndex === projects.length - 1}
               onClick={() => setActiveIndex((i) => Math.min(projects.length - 1, i + 1))}
-              className="p-1.5 rounded bg-slate-900/80 hover:bg-slate-700 text-slate-200 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed transition-colors"
+              className="p-1.5 rounded bg-white dark:bg-slate-900 hover:bg-blue-600 hover:text-white text-slate-700 dark:text-slate-200 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed transition-colors"
               aria-label="Next project"
               title="Next project"
             >
@@ -293,13 +392,49 @@ export const ProjectTextEditorPage: React.FC<{ onExit: () => void }> = ({ onExit
             </button>
           </div>
 
+          <span className="hidden md:inline-block px-2 py-1 rounded bg-slate-200/70 dark:bg-slate-800/80 font-mono text-[11px] text-slate-600 dark:text-slate-300">
+            {totalReviewedCount}/{projects.length} reviewed
+          </span>
+
+          {totalDirtyCount > 0 && (
+            <span className="px-2 py-1 rounded bg-amber-500/20 text-amber-700 dark:text-amber-300 font-mono text-[11px] font-semibold">
+              {totalDirtyCount} unsaved
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
+          <button
+            type="button"
+            onClick={toggleTheme}
+            className="w-8 h-8 rounded-lg bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 flex items-center justify-center cursor-pointer transition-colors"
+            title="Toggle Light / Dark Mode"
+            aria-label="Toggle Light / Dark Mode"
+          >
+            {isDark ? <Sun size={14} /> : <Moon size={14} />}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowMetaDrawer((v) => !v)}
+            className={`px-2.5 py-1.5 rounded-lg cursor-pointer inline-flex items-center gap-1.5 transition-colors ${
+              showMetaDrawer
+                ? 'bg-blue-600 text-white'
+                : 'bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200'
+            }`}
+            title="Edit company URL, website URL, year, and SEO summary"
+          >
+            <SlidersHorizontal size={13} />
+            <span className="hidden sm:inline">Meta & Links</span>
+          </button>
+
           <button
             type="button"
             onClick={() => toggleReviewed(activeProject.id)}
-            className={`px-3 py-2 rounded-lg cursor-pointer inline-flex items-center gap-1.5 transition-colors ${
+            className={`px-2.5 py-1.5 rounded-lg cursor-pointer inline-flex items-center gap-1.5 transition-colors ${
               isCurrentReviewed
                 ? 'bg-emerald-600 text-white'
-                : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+                : 'bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200'
             }`}
           >
             <Check size={13} />
@@ -308,78 +443,73 @@ export const ProjectTextEditorPage: React.FC<{ onExit: () => void }> = ({ onExit
 
           <button
             type="button"
-            onClick={() => setPreviewProject(activeProject)}
-            className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer inline-flex items-center gap-1.5 transition-colors"
-          >
-            <Eye size={13} />
-            <span>Preview Modal</span>
-          </button>
-
-          <button
-            type="button"
             disabled={!isCurrentDirty}
             onClick={handleRevertActiveProject}
-            className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed inline-flex items-center gap-1.5 transition-colors"
-            title="Revert current project to last saved state"
+            className="px-2.5 py-1.5 rounded-lg bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed inline-flex items-center gap-1 transition-colors"
+            title="Revert this project to last saved state"
           >
             <RotateCcw size={13} />
-            <span className="hidden sm:inline">Revert</span>
+            <span className="hidden lg:inline">Revert</span>
           </button>
 
           <button
             type="button"
             onClick={handleCopyTypeScript}
-            className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer inline-flex items-center gap-1.5 transition-colors"
-            title="Copy serialized projectsData.ts to clipboard"
+            className="px-2.5 py-1.5 rounded-lg bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 cursor-pointer inline-flex items-center gap-1 transition-colors"
+            title="Copy projectsData.ts to clipboard"
           >
-            {copiedTs ? <Check size={13} className="text-emerald-400" /> : <Copy size={13} />}
-            <span className="hidden lg:inline">{copiedTs ? 'Copied TS' : 'Copy TS'}</span>
+            {copiedTs ? <Check size={13} className="text-emerald-500" /> : <Copy size={13} />}
+            <span className="hidden xl:inline">{copiedTs ? 'Copied' : 'Copy TS'}</span>
           </button>
 
           <button
             type="button"
             disabled={isSaving}
             onClick={handleSaveToFile}
-            className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-semibold cursor-pointer inline-flex items-center gap-1.5 transition-colors disabled:opacity-50"
+            className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-semibold cursor-pointer inline-flex items-center gap-1.5 transition-colors disabled:opacity-50"
           >
             <Save size={13} />
-            <span>{isSaving ? 'Saving…' : 'Save All to File'}</span>
+            <span>{isSaving ? 'Saving…' : 'Save All'}</span>
           </button>
         </div>
       </header>
 
-      {/* Status Banner */}
+      {/* Status Toast Bar */}
       {statusBanner && (
         <div
-          className={`px-6 py-2 text-center font-mono text-xs font-medium ${
+          className={`relative z-30 px-6 py-2 text-center font-mono text-xs font-medium ${
             statusBanner.type === 'success'
-              ? 'bg-emerald-950 text-emerald-200'
-              : 'bg-rose-950 text-rose-200'
+              ? 'bg-emerald-600 text-white'
+              : 'bg-rose-600 text-white'
           }`}
         >
           {statusBanner.text}
         </div>
       )}
 
-      {/* Main Split Workspace */}
-      <div className="flex-1 flex flex-col lg:flex-row max-w-[1600px] w-full mx-auto gap-4 p-4 sm:p-6">
-        {/* Left Sidebar: Project Checklist */}
-        <aside className="lg:w-80 shrink-0 bg-slate-900 rounded-2xl p-3 flex flex-col gap-3 lg:sticky lg:top-[76px] lg:max-h-[calc(100vh-100px)]">
+      {/* Workspace Body */}
+      <div className="relative z-10 flex-1 flex flex-col lg:flex-row max-w-[1520px] w-full mx-auto gap-6 px-4 sm:px-6 py-6">
+        {/* Left Project Navigator (matches ProjectIndex flat surface style) */}
+        <aside className="lg:w-72 shrink-0 bg-white/95 dark:bg-[#0c121e]/95 backdrop-blur-sm rounded-2xl p-3 flex flex-col gap-2.5 lg:sticky lg:top-[68px] lg:max-h-[calc(100vh-88px)]">
           <div className="relative">
             <Search
-              size={14}
-              className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 pointer-events-none"
+              size={13}
+              className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
             />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Filter projects…"
-              className="w-full rounded-lg bg-slate-950 pl-8 pr-3 py-2 text-xs font-mono text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              className="w-full rounded-lg bg-slate-100 dark:bg-slate-900 pl-8 pr-3 py-2 text-xs font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
           </div>
 
-          <nav aria-label="Projects list" className="overflow-y-auto space-y-1 pr-1">
+          <p className="px-1 font-mono text-[10px] text-slate-400 dark:text-slate-500">
+            Click any text on the right to edit inline · Ctrl+S to save
+          </p>
+
+          <nav aria-label="Projects list" className="overflow-y-auto space-y-1 pr-0.5">
             {filteredList.map(({ project, index }) => {
               const isSelected = index === activeIndex;
               const isDirty = dirtyById[project.id];
@@ -390,20 +520,28 @@ export const ProjectTextEditorPage: React.FC<{ onExit: () => void }> = ({ onExit
                   key={project.id}
                   type="button"
                   onClick={() => setActiveIndex(index)}
-                  className={`w-full text-left px-3 py-2.5 rounded-xl flex items-start justify-between gap-2 transition-colors cursor-pointer ${
+                  className={`w-full text-left px-2.5 py-2 rounded-lg flex items-start justify-between gap-2 transition-colors cursor-pointer ${
                     isSelected
-                      ? 'bg-blue-600/20 text-white'
-                      : 'bg-slate-950/40 hover:bg-slate-800/70 text-slate-300'
+                      ? 'bg-blue-600 text-white'
+                      : 'hover:bg-slate-100 dark:hover:bg-slate-800/70 text-slate-800 dark:text-slate-200'
                   }`}
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5">
-                      <span className="font-mono text-[10px] text-slate-500">
+                      <span
+                        className={`font-mono text-[10px] ${
+                          isSelected ? 'text-blue-100' : 'text-slate-400'
+                        }`}
+                      >
                         #{index + 1}
                       </span>
                       <span className="text-xs font-semibold truncate">{project.title}</span>
                     </div>
-                    <div className="font-mono text-[10px] text-slate-400 truncate mt-0.5">
+                    <div
+                      className={`font-mono text-[10px] truncate mt-0.5 ${
+                        isSelected ? 'text-blue-100/90' : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
                       {project.company || 'Personal'} · {project.date}
                     </div>
                   </div>
@@ -411,14 +549,22 @@ export const ProjectTextEditorPage: React.FC<{ onExit: () => void }> = ({ onExit
                   <div className="flex items-center gap-1.5 shrink-0 pt-0.5">
                     {isDirty && (
                       <span
-                        className="w-2 h-2 rounded-full bg-amber-400"
-                        title="Unsaved edits"
+                        className={`w-2 h-2 rounded-full ${
+                          isSelected ? 'bg-amber-300' : 'bg-amber-500'
+                        }`}
+                        title="Unsaved changes"
                       />
                     )}
                     {isReviewed ? (
-                      <CheckCircle2 size={14} className="text-emerald-400" />
+                      <CheckCircle2
+                        size={14}
+                        className={isSelected ? 'text-emerald-200' : 'text-emerald-500'}
+                      />
                     ) : (
-                      <Circle size={14} className="text-slate-600" />
+                      <Circle
+                        size={14}
+                        className={isSelected ? 'text-blue-200/60' : 'text-slate-300 dark:text-slate-700'}
+                      />
                     )}
                   </div>
                 </button>
@@ -427,99 +573,54 @@ export const ProjectTextEditorPage: React.FC<{ onExit: () => void }> = ({ onExit
           </nav>
         </aside>
 
-        {/* Right Editor Form */}
-        <main className="flex-1 min-w-0 space-y-6 pb-16">
-          {/* 1. Card & Header Info */}
-          <section className="bg-slate-900 rounded-2xl p-5 sm:p-6 space-y-4">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="font-mono text-xs font-bold uppercase tracking-wider text-blue-400">
-                1. Card & Header Info
-              </h2>
-              <span className="font-mono text-[11px] text-slate-500">
-                id: {activeProject.id} · model: {activeProject.modelType}
-              </span>
-            </div>
+        {/* Right WYSIWYG Live-Site Preview + Inline Editor */}
+        <main className="flex-1 min-w-0 space-y-8 pb-20">
+          {/* Collapsible Meta & Links Drawer */}
+          {showMetaDrawer && (
+            <section className="max-w-5xl mx-auto bg-white dark:bg-[#0c121e] rounded-2xl p-5 space-y-4">
+              <div className="flex items-center justify-between">
+                <h2 className="font-mono text-xs font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400">
+                  Metadata, Links & Summary Description
+                </h2>
+                <span className="font-mono text-[11px] text-slate-400">
+                  id: {activeProject.id} · model: {activeProject.modelType}
+                </span>
+              </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label className={LABEL_CLASS}>Project Title</label>
-                <input
-                  type="text"
-                  value={activeProject.title}
-                  onChange={(e) =>
-                    updateActiveProject((p) => ({ ...p, title: e.target.value }))
-                  }
-                  className={SECTION_INPUT_CLASS}
-                />
-              </div>
-              <div>
-                <label className={LABEL_CLASS}>Subtitle</label>
-                <input
-                  type="text"
-                  value={activeProject.subtitle}
-                  onChange={(e) =>
-                    updateActiveProject((p) => ({ ...p, subtitle: e.target.value }))
-                  }
-                  className={SECTION_INPUT_CLASS}
-                />
-              </div>
-              <div>
-                <label className={LABEL_CLASS}>Company / Organization</label>
-                <input
-                  type="text"
-                  value={activeProject.company || ''}
-                  onChange={(e) =>
-                    updateActiveProject((p) => ({
-                      ...p,
-                      company: e.target.value || undefined,
-                    }))
-                  }
-                  className={SECTION_INPUT_CLASS}
-                />
-              </div>
-              <div>
-                <label className={LABEL_CLASS}>Company URL</label>
-                <input
-                  type="text"
-                  value={activeProject.companyUrl || ''}
-                  onChange={(e) =>
-                    updateActiveProject((p) => ({
-                      ...p,
-                      companyUrl: e.target.value || undefined,
-                    }))
-                  }
-                  placeholder="https://..."
-                  className={SECTION_INPUT_CLASS}
-                />
-              </div>
-              <div>
-                <label className={LABEL_CLASS}>Timeline Date Label</label>
-                <input
-                  type="text"
-                  value={activeProject.date}
-                  onChange={(e) =>
-                    updateActiveProject((p) => ({ ...p, date: e.target.value }))
-                  }
-                  className={SECTION_INPUT_CLASS}
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
                 <div>
-                  <label className={LABEL_CLASS}>Date Range (Optional)</label>
+                  <label className="block font-mono text-[10px] uppercase text-slate-400 mb-1">
+                    Subtitle
+                  </label>
                   <input
                     type="text"
-                    value={activeProject.dateRange || ''}
+                    value={activeProject.subtitle}
                     onChange={(e) =>
-                      updateActiveProject((p) => ({
-                        ...p,
-                        dateRange: e.target.value || undefined,
-                      }))
+                      updateActiveProject((p) => ({ ...p, subtitle: e.target.value }))
                     }
-                    className={SECTION_INPUT_CLASS}
+                    className="w-full rounded-lg bg-slate-100 dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
                   />
                 </div>
                 <div>
-                  <label className={LABEL_CLASS}>Year</label>
+                  <label className="block font-mono text-[10px] uppercase text-slate-400 mb-1">
+                    Company Name
+                  </label>
+                  <input
+                    type="text"
+                    value={activeProject.company || ''}
+                    onChange={(e) =>
+                      updateActiveProject((p) => ({
+                        ...p,
+                        company: e.target.value || undefined,
+                      }))
+                    }
+                    className="w-full rounded-lg bg-slate-100 dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="block font-mono text-[10px] uppercase text-slate-400 mb-1">
+                    Year
+                  </label>
                   <input
                     type="number"
                     value={activeProject.year}
@@ -529,701 +630,913 @@ export const ProjectTextEditorPage: React.FC<{ onExit: () => void }> = ({ onExit
                         year: Number(e.target.value) || p.year,
                       }))
                     }
-                    className={SECTION_INPUT_CLASS}
+                    className="w-full rounded-lg bg-slate-100 dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="block font-mono text-[10px] uppercase text-slate-400 mb-1">
+                    Company URL
+                  </label>
+                  <input
+                    type="text"
+                    value={activeProject.companyUrl || ''}
+                    onChange={(e) =>
+                      updateActiveProject((p) => ({
+                        ...p,
+                        companyUrl: e.target.value || undefined,
+                      }))
+                    }
+                    placeholder="https://..."
+                    className="w-full rounded-lg bg-slate-100 dark:bg-slate-900 px-3 py-2 text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="block font-mono text-[10px] uppercase text-slate-400 mb-1">
+                    Project Webpage URL
+                  </label>
+                  <input
+                    type="text"
+                    value={activeProject.projectWebsiteUrl || ''}
+                    onChange={(e) =>
+                      updateActiveProject((p) => ({
+                        ...p,
+                        projectWebsiteUrl: e.target.value || undefined,
+                      }))
+                    }
+                    placeholder="https://..."
+                    className="w-full rounded-lg bg-slate-100 dark:bg-slate-900 px-3 py-2 text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="block font-mono text-[10px] uppercase text-slate-400 mb-1">
+                    Date Range (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={activeProject.dateRange || ''}
+                    onChange={(e) =>
+                      updateActiveProject((p) => ({
+                        ...p,
+                        dateRange: e.target.value || undefined,
+                      }))
+                    }
+                    className="w-full rounded-lg bg-slate-100 dark:bg-slate-900 px-3 py-2 text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
                   />
                 </div>
               </div>
-              <div className="md:col-span-2">
-                <label className={LABEL_CLASS}>Project Website URL (Optional)</label>
-                <input
-                  type="text"
-                  value={activeProject.projectWebsiteUrl || ''}
+
+              <div>
+                <label className="block font-mono text-[10px] uppercase text-slate-400 mb-1">
+                  Card / Metadata Summary Description
+                </label>
+                <AutoTextarea
+                  value={activeProject.description}
                   onChange={(e) =>
-                    updateActiveProject((p) => ({
-                      ...p,
-                      projectWebsiteUrl: e.target.value || undefined,
-                    }))
+                    updateActiveProject((p) => ({ ...p, description: e.target.value }))
                   }
-                  placeholder="https://..."
-                  className={SECTION_INPUT_CLASS}
+                  className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed bg-slate-100 dark:bg-slate-900 px-3 py-2 mx-0 rounded-lg"
                 />
               </div>
+            </section>
+          )}
+
+          {/* 1. LIVE TIMELINE CARD PREVIEW (exact look on the main timeline!) */}
+          <section className="max-w-5xl mx-auto">
+            <div className="mb-2 flex items-center justify-between px-1">
+              <span className="font-mono text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Timeline View Preview — edit title & date directly
+              </span>
             </div>
 
-            {/* Tags */}
-            <div className="space-y-2 pt-1">
-              <label className={LABEL_CLASS}>Tags</label>
-              <div className="flex flex-wrap gap-2">
-                {activeProject.tags.map((tag, tIdx) => (
-                  <span
-                    key={`${tag}-${tIdx}`}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800 text-xs font-mono text-slate-200"
-                  >
-                    <input
-                      type="text"
-                      value={tag}
-                      onChange={(e) => {
-                        const nextTags = [...activeProject.tags];
-                        nextTags[tIdx] = e.target.value;
-                        updateActiveProject((p) => ({ ...p, tags: nextTags }));
-                      }}
-                      className="bg-transparent text-xs font-mono text-slate-100 focus:outline-none w-auto min-w-[60px]"
-                      style={{ width: `${Math.max(6, tag.length + 1)}ch` }}
+            <div className="rounded-2xl bg-slate-50/70 dark:bg-[#141C28]/70 backdrop-blur-[1px] px-6 sm:px-10 py-6 grid grid-cols-1 md:grid-cols-12 items-center gap-6">
+              <div className="md:col-span-5 space-y-2.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  {activeProject.company && (
+                    <CompanyLogo
+                      company={activeProject.company}
+                      logoUrl={activeProject.companyLogo}
+                      companyUrl={activeProject.companyUrl}
+                      size="sm"
                     />
-                    <button
-                      type="button"
-                      onClick={() =>
-                        updateActiveProject((p) => ({
-                          ...p,
-                          tags: p.tags.filter((_, i) => i !== tIdx),
-                        }))
-                      }
-                      className="text-slate-400 hover:text-rose-400 cursor-pointer"
-                      aria-label={`Remove tag ${tag}`}
-                    >
-                      ×
-                    </button>
-                  </span>
-                ))}
-              </div>
-              <div className="flex gap-2 max-w-sm pt-1">
-                <input
-                  type="text"
-                  value={newTagInput}
-                  onChange={(e) => setNewTagInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      handleAddTag();
+                  )}
+                  <input
+                    type="text"
+                    value={activeProject.date}
+                    onChange={(e) =>
+                      updateActiveProject((p) => ({
+                        ...p,
+                        date: e.target.value,
+                        dateRange: p.dateRange !== undefined ? e.target.value : undefined,
+                      }))
                     }
-                  }}
-                  placeholder="New tag…"
-                  className={SECTION_INPUT_CLASS}
+                    aria-label="Project date"
+                    className={`${INLINE_INPUT_BASE} font-mono text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 font-medium uppercase w-44`}
+                  />
+                </div>
+
+                <AutoTextarea
+                  value={activeProject.title}
+                  onChange={(e) =>
+                    updateActiveProject((p) => ({ ...p, title: e.target.value }))
+                  }
+                  aria-label="Project title"
+                  className="text-xl sm:text-2xl md:text-3xl font-bold tracking-tight text-slate-900 dark:text-slate-100 leading-tight"
                 />
-                <button
-                  type="button"
-                  onClick={handleAddTag}
-                  className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-mono text-slate-200 shrink-0 cursor-pointer inline-flex items-center gap-1"
-                >
-                  <Plus size={13} />
-                  <span>Add</span>
-                </button>
+
+                <div className="pt-1">
+                  <span className="inline-flex items-center gap-2 px-3.5 py-2 rounded text-xs font-mono font-medium bg-slate-900 text-white dark:bg-slate-200 dark:text-slate-900 select-none">
+                    <span>Project Details</span>
+                    <ArrowUpRight size={14} />
+                  </span>
+                </div>
+              </div>
+
+              <div className="md:col-span-7 flex items-center justify-center">
+                <img
+                  src={posterUrl}
+                  alt={activeProject.title}
+                  className="max-h-[250px] sm:max-h-[290px] w-auto object-contain select-none"
+                />
               </div>
             </div>
           </section>
 
-          {/* 2. Summary & Extended Description */}
-          <section className="bg-slate-900 rounded-2xl p-5 sm:p-6 space-y-4">
-            <h2 className="font-mono text-xs font-bold uppercase tracking-wider text-blue-400">
-              2. Summary & Overview Paragraphs
-            </h2>
-
-            <div>
-              <label className={LABEL_CLASS}>Summary Description</label>
-              <textarea
-                rows={3}
-                value={activeProject.description}
-                onChange={(e) =>
-                  updateActiveProject((p) => ({ ...p, description: e.target.value }))
-                }
-                className={SECTION_TEXTAREA_CLASS}
-              />
+          {/* 2. LIVE PROJECT DETAIL MODAL SURFACE (1:1 WYSIWYG with ProjectModal.tsx!) */}
+          <section className="max-w-5xl mx-auto">
+            <div className="mb-2 flex items-center justify-between px-1">
+              <span className="font-mono text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Project Detail Modal — click any heading, paragraph, spec, or caption to edit
+              </span>
             </div>
 
-            <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <label className={LABEL_CLASS}>Extended Description Paragraphs</label>
-                <button
-                  type="button"
-                  onClick={() =>
-                    updateActiveProject((p) => ({
-                      ...p,
-                      extendedDescription: [...p.extendedDescription, ''],
-                    }))
-                  }
-                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-mono text-slate-200 cursor-pointer inline-flex items-center gap-1"
-                >
-                  <Plus size={12} />
-                  <span>Add Paragraph</span>
-                </button>
+            <div className="w-full flex flex-col bg-white dark:bg-[#0c121e] rounded-2xl overflow-hidden text-slate-900 dark:text-slate-100">
+              {/* Exact ProjectModal Header Bar */}
+              <div className="px-4 sm:px-6 py-4 flex items-center justify-between gap-3 bg-slate-100 dark:bg-slate-950">
+                <div className="flex flex-wrap items-center gap-2 sm:gap-3 flex-1 min-w-0">
+                  {activeProject.company && (
+                    <CompanyLogo
+                      company={activeProject.company}
+                      logoUrl={activeProject.companyLogo}
+                      companyUrl={activeProject.companyUrl}
+                      size="sm"
+                    />
+                  )}
+                  <input
+                    type="text"
+                    value={activeProject.date}
+                    onChange={(e) =>
+                      updateActiveProject((p) => ({
+                        ...p,
+                        date: e.target.value,
+                        dateRange: p.dateRange !== undefined ? e.target.value : undefined,
+                      }))
+                    }
+                    className="px-2 py-0.5 rounded text-[10px] sm:text-[11px] font-mono font-semibold uppercase bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-200 w-36 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                  <input
+                    type="text"
+                    value={activeProject.title}
+                    onChange={(e) =>
+                      updateActiveProject((p) => ({ ...p, title: e.target.value }))
+                    }
+                    className={`${INLINE_INPUT_BASE} text-sm sm:text-lg font-bold text-slate-900 dark:text-slate-100 tracking-tight flex-1 min-w-[200px]`}
+                  />
+                </div>
+
+                {activeProject.projectWebsiteUrl && (
+                  <a
+                    href={activeProject.projectWebsiteUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-mono font-medium bg-slate-200 text-slate-800 dark:bg-slate-800 dark:text-slate-200 shrink-0"
+                  >
+                    <span>Project Webpage</span>
+                    <ExternalLink size={12} />
+                  </a>
+                )}
               </div>
 
-              {activeProject.extendedDescription.map((para, pIdx) => (
-                <div key={pIdx} className="flex items-start gap-2">
-                  <textarea
-                    rows={3}
-                    value={para}
-                    onChange={(e) => {
-                      const next = [...activeProject.extendedDescription];
-                      next[pIdx] = e.target.value;
-                      updateActiveProject((p) => ({ ...p, extendedDescription: next }));
-                    }}
-                    className={SECTION_TEXTAREA_CLASS}
-                  />
-                  <div className="flex flex-col gap-1 shrink-0">
+              {/* Exact ProjectModal Body */}
+              <div className="p-4 sm:p-8 space-y-8">
+                {/* 3D Model Showcase (instant 2x poster with optional Live 3D toggle) */}
+                <div className="bg-slate-100 dark:bg-slate-800/60 rounded-lg p-3 relative">
+                  <div className="absolute top-3 right-3 sm:top-4 sm:right-4 z-20">
                     <button
                       type="button"
-                      disabled={pIdx === 0}
-                      onClick={() =>
-                        updateActiveProject((p) => ({
-                          ...p,
-                          extendedDescription: moveItem(
-                            p.extendedDescription,
-                            pIdx,
-                            pIdx - 1
-                          ),
-                        }))
-                      }
-                      className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 disabled:opacity-30 cursor-pointer"
-                      aria-label="Move paragraph up"
+                      onClick={() => setShowLive3D((v) => !v)}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-white text-slate-800 dark:bg-slate-900 dark:text-slate-200 text-xs font-mono font-medium cursor-pointer hover:bg-blue-600 hover:text-white transition-colors"
                     >
-                      <ArrowUp size={12} />
-                    </button>
-                    <button
-                      type="button"
-                      disabled={pIdx === activeProject.extendedDescription.length - 1}
-                      onClick={() =>
-                        updateActiveProject((p) => ({
-                          ...p,
-                          extendedDescription: moveItem(
-                            p.extendedDescription,
-                            pIdx,
-                            pIdx + 1
-                          ),
-                        }))
-                      }
-                      className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 disabled:opacity-30 cursor-pointer"
-                      aria-label="Move paragraph down"
-                    >
-                      <ArrowDown size={12} />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        updateActiveProject((p) => ({
-                          ...p,
-                          extendedDescription: p.extendedDescription.filter(
-                            (_, i) => i !== pIdx
-                          ),
-                        }))
-                      }
-                      className="p-1.5 rounded bg-slate-800 hover:bg-rose-900/70 text-slate-300 hover:text-rose-200 cursor-pointer"
-                      aria-label="Delete paragraph"
-                    >
-                      <Trash2 size={12} />
+                      <Box size={13} />
+                      <span>{showLive3D ? 'Show Fast Preview' : 'Load Live 3D'}</span>
                     </button>
                   </div>
+
+                  {showLive3D ? (
+                    <ModelViewer
+                      modelType={activeProject.modelType}
+                      isActive={true}
+                      allowZoom={true}
+                      className="h-80 sm:h-96 w-full"
+                    />
+                  ) : (
+                    <div className="h-64 sm:h-80 w-full flex items-center justify-center">
+                      <img
+                        src={posterUrl}
+                        alt={activeProject.title}
+                        className="max-h-full w-auto object-contain select-none"
+                      />
+                    </div>
+                  )}
                 </div>
-              ))}
-            </div>
-          </section>
 
-          {/* 3. Structured Sections */}
-          <section className="bg-slate-900 rounded-2xl p-5 sm:p-6 space-y-4">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="font-mono text-xs font-bold uppercase tracking-wider text-blue-400">
-                3. Structured Sections ({activeProject.structuredSections?.length || 0})
-              </h2>
-              <button
-                type="button"
-                onClick={() =>
-                  updateActiveProject((p) => ({
-                    ...p,
-                    structuredSections: [
-                      ...(p.structuredSections || []),
-                      { heading: 'New Section', paragraphs: [''] },
-                    ],
-                  }))
-                }
-                className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-mono text-slate-200 cursor-pointer inline-flex items-center gap-1"
-              >
-                <Plus size={12} />
-                <span>Add Section</span>
-              </button>
-            </div>
-
-            {(!activeProject.structuredSections ||
-              activeProject.structuredSections.length === 0) && (
-              <p className="text-xs font-mono text-slate-500">
-                No structured sections on this project.
-              </p>
-            )}
-
-            <div className="space-y-4">
-              {(activeProject.structuredSections || []).map((section, sIdx) => {
-                const updateSection = (
-                  updater: (prev: StructuredSection) => StructuredSection
-                ) => {
-                  updateActiveProject((p) => {
-                    const list = [...(p.structuredSections || [])];
-                    list[sIdx] = updater(list[sIdx]);
-                    return { ...p, structuredSections: list };
-                  });
-                };
-
-                return (
-                  <div
-                    key={sIdx}
-                    className="rounded-xl bg-slate-800/50 p-4 space-y-4"
-                  >
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono text-xs text-slate-400 shrink-0">
-                        §{sIdx + 1}
-                      </span>
+                {/* Exact Tag Bar (inline editable chips!) */}
+                <div className="flex flex-wrap items-center gap-1.5 pb-2">
+                  {activeProject.tags.map((tag, tIdx) => (
+                    <span
+                      key={tIdx}
+                      className="inline-flex items-center gap-1 px-2.5 py-0.5 text-xs rounded font-mono bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-200"
+                    >
                       <input
                         type="text"
-                        value={section.heading}
-                        onChange={(e) =>
-                          updateSection((sec) => ({ ...sec, heading: e.target.value }))
-                        }
-                        placeholder="Section heading"
-                        className={SECTION_INPUT_CLASS}
+                        value={tag}
+                        onChange={(e) => {
+                          const next = [...activeProject.tags];
+                          next[tIdx] = e.target.value;
+                          updateActiveProject((p) => ({ ...p, tags: next }));
+                        }}
+                        className="bg-transparent text-xs font-mono text-inherit focus:outline-none"
+                        style={{ width: `${Math.max(4, tag.length + 1)}ch` }}
                       />
                       <button
                         type="button"
-                        disabled={sIdx === 0}
                         onClick={() =>
                           updateActiveProject((p) => ({
                             ...p,
-                            structuredSections: moveItem(
-                              p.structuredSections || [],
-                              sIdx,
-                              sIdx - 1
-                            ),
+                            tags: p.tags.filter((_, i) => i !== tIdx),
                           }))
                         }
-                        className="p-2 rounded-lg bg-slate-900 hover:bg-slate-700 text-slate-300 disabled:opacity-30 cursor-pointer"
-                        aria-label="Move section up"
+                        className="text-slate-400 hover:text-rose-500 cursor-pointer leading-none"
+                        aria-label={`Remove tag ${tag}`}
                       >
-                        <ArrowUp size={13} />
+                        ×
                       </button>
+                    </span>
+                  ))}
+                  <div className="inline-flex items-center gap-1 rounded bg-slate-100 dark:bg-slate-800/50 px-2 py-0.5">
+                    <input
+                      type="text"
+                      value={newTagInput}
+                      onChange={(e) => setNewTagInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleAddTag();
+                        }
+                      }}
+                      placeholder="+ add tag"
+                      className="bg-transparent text-xs font-mono text-slate-700 dark:text-slate-200 placeholder:text-slate-400 w-24 focus:outline-none"
+                    />
+                    {newTagInput.trim() && (
                       <button
                         type="button"
-                        disabled={
-                          sIdx === (activeProject.structuredSections?.length || 1) - 1
-                        }
-                        onClick={() =>
-                          updateActiveProject((p) => ({
-                            ...p,
-                            structuredSections: moveItem(
-                              p.structuredSections || [],
-                              sIdx,
-                              sIdx + 1
-                            ),
-                          }))
-                        }
-                        className="p-2 rounded-lg bg-slate-900 hover:bg-slate-700 text-slate-300 disabled:opacity-30 cursor-pointer"
-                        aria-label="Move section down"
+                        onClick={handleAddTag}
+                        className="text-blue-600 dark:text-blue-400 text-xs font-mono font-semibold cursor-pointer"
                       >
-                        <ArrowDown size={13} />
+                        Add
                       </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          updateActiveProject((p) => ({
-                            ...p,
-                            structuredSections: (p.structuredSections || []).filter(
-                              (_, i) => i !== sIdx
-                            ),
-                          }))
-                        }
-                        className="p-2 rounded-lg bg-slate-900 hover:bg-rose-900/70 text-slate-300 hover:text-rose-200 cursor-pointer"
-                        aria-label="Delete section"
-                      >
-                        <Trash2 size={13} />
-                      </button>
-                    </div>
+                    )}
+                  </div>
+                </div>
 
-                    {/* Section Paragraphs */}
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="font-mono text-[11px] uppercase tracking-wider text-slate-400">
-                          Paragraphs
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            updateSection((sec) => ({
-                              ...sec,
-                              paragraphs: [...(sec.paragraphs || []), ''],
-                            }))
-                          }
-                          className="px-2 py-1 rounded bg-slate-900 hover:bg-slate-700 text-[11px] font-mono text-slate-300 cursor-pointer inline-flex items-center gap-1"
-                        >
-                          <Plus size={11} />
-                          <span>Add Paragraph</span>
-                        </button>
-                      </div>
-                      {(section.paragraphs || []).map((para, pIdx) => (
-                        <div key={pIdx} className="flex items-start gap-2">
-                          <textarea
-                            rows={3}
+                {/* Exact Structured Sections (or Extended Description fallback) */}
+                {activeProject.structuredSections &&
+                activeProject.structuredSections.length > 0 ? (
+                  <div className="space-y-8">
+                    {activeProject.structuredSections.map((section, sIdx) => {
+                      const updateSection = (
+                        updater: (prev: StructuredSection) => StructuredSection
+                      ) => {
+                        updateActiveProject((p) => {
+                          const list = [...(p.structuredSections || [])];
+                          list[sIdx] = updater(list[sIdx]);
+                          return { ...p, structuredSections: list };
+                        });
+                      };
+
+                      const isVideosOnly =
+                        section.media && section.media.every((m) => m.type === 'youtube');
+
+                      return (
+                        <div key={sIdx} className="group/section space-y-4 pb-6">
+                          {/* Section Heading + Subtle Inline Controls */}
+                          <div className="flex items-start justify-between gap-2">
+                            <input
+                              type="text"
+                              value={section.heading}
+                              onChange={(e) =>
+                                updateSection((sec) => ({ ...sec, heading: e.target.value }))
+                              }
+                              className={`${INLINE_INPUT_BASE} flex-1 text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100`}
+                            />
+                            <div className="flex items-center gap-1 opacity-40 group-hover/section:opacity-100 focus-within:opacity-100 transition-opacity shrink-0">
+                              <button
+                                type="button"
+                                disabled={sIdx === 0}
+                                onClick={() =>
+                                  updateActiveProject((p) => ({
+                                    ...p,
+                                    structuredSections: moveItem(
+                                      p.structuredSections || [],
+                                      sIdx,
+                                      sIdx - 1
+                                    ),
+                                  }))
+                                }
+                                className="p-1.5 rounded bg-slate-100 dark:bg-slate-800 hover:bg-blue-600 hover:text-white text-slate-500 dark:text-slate-300 disabled:opacity-30 cursor-pointer"
+                                title="Move section up"
+                                aria-label="Move section up"
+                              >
+                                <ArrowUp size={12} />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={
+                                  sIdx ===
+                                  (activeProject.structuredSections?.length || 1) - 1
+                                }
+                                onClick={() =>
+                                  updateActiveProject((p) => ({
+                                    ...p,
+                                    structuredSections: moveItem(
+                                      p.structuredSections || [],
+                                      sIdx,
+                                      sIdx + 1
+                                    ),
+                                  }))
+                                }
+                                className="p-1.5 rounded bg-slate-100 dark:bg-slate-800 hover:bg-blue-600 hover:text-white text-slate-500 dark:text-slate-300 disabled:opacity-30 cursor-pointer"
+                                title="Move section down"
+                                aria-label="Move section down"
+                              >
+                                <ArrowDown size={12} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateActiveProject((p) => ({
+                                    ...p,
+                                    structuredSections: (
+                                      p.structuredSections || []
+                                    ).filter((_, i) => i !== sIdx),
+                                  }))
+                                }
+                                className="p-1.5 rounded bg-slate-100 dark:bg-slate-800 hover:bg-rose-600 hover:text-white text-slate-500 dark:text-slate-300 cursor-pointer"
+                                title="Delete section"
+                                aria-label="Delete section"
+                              >
+                                <Trash2 size={12} />
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* Paragraphs */}
+                          {section.paragraphs && section.paragraphs.length > 0 && (
+                            <div className="space-y-2.5 text-sm sm:text-base text-slate-700 dark:text-slate-300 leading-relaxed">
+                              {section.paragraphs.map((para, pIdx) => (
+                                <div key={pIdx} className="group/para flex items-start gap-2">
+                                  <AutoTextarea
+                                    value={para}
+                                    onChange={(e) => {
+                                      const next = [...(section.paragraphs || [])];
+                                      next[pIdx] = e.target.value;
+                                      updateSection((sec) => ({
+                                        ...sec,
+                                        paragraphs: next,
+                                      }));
+                                    }}
+                                    className="text-sm sm:text-base text-slate-700 dark:text-slate-300 leading-relaxed"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const next = (section.paragraphs || []).filter(
+                                        (_, i) => i !== pIdx
+                                      );
+                                      updateSection((sec) => ({
+                                        ...sec,
+                                        paragraphs: next.length > 0 ? next : undefined,
+                                      }));
+                                    }}
+                                    className="opacity-0 group-hover/para:opacity-100 focus:opacity-100 p-1 rounded bg-slate-100 dark:bg-slate-800 hover:bg-rose-600 hover:text-white text-slate-400 cursor-pointer shrink-0 transition-opacity"
+                                    title="Remove paragraph"
+                                    aria-label="Remove paragraph"
+                                  >
+                                    <Trash2 size={11} />
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+
+                          {/* Sub-sections (exact 2-column ProjectModal grid!) */}
+                          {section.subSections && section.subSections.length > 0 && (
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-4 pt-1">
+                              {section.subSections.map((sub: SubSection, subIdx) => (
+                                <div key={subIdx} className="group/sub space-y-1">
+                                  <div className="flex items-center gap-1.5">
+                                    <input
+                                      type="text"
+                                      value={sub.title}
+                                      onChange={(e) => {
+                                        const next = [...(section.subSections || [])];
+                                        next[subIdx] = {
+                                          ...next[subIdx],
+                                          title: e.target.value,
+                                        };
+                                        updateSection((sec) => ({
+                                          ...sec,
+                                          subSections: next,
+                                        }));
+                                      }}
+                                      placeholder="Sub-section title"
+                                      className={`${INLINE_INPUT_BASE} flex-1 text-sm font-semibold text-slate-900 dark:text-slate-100 font-mono`}
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const next = (section.subSections || []).filter(
+                                          (_, i) => i !== subIdx
+                                        );
+                                        updateSection((sec) => ({
+                                          ...sec,
+                                          subSections:
+                                            next.length > 0 ? next : undefined,
+                                        }));
+                                      }}
+                                      className="opacity-0 group-hover/sub:opacity-100 focus:opacity-100 p-1 rounded bg-slate-100 dark:bg-slate-800 hover:bg-rose-600 hover:text-white text-slate-400 cursor-pointer shrink-0 transition-opacity"
+                                      title="Delete sub-section"
+                                      aria-label="Delete sub-section"
+                                    >
+                                      <Trash2 size={11} />
+                                    </button>
+                                  </div>
+                                  <AutoTextarea
+                                    value={sub.content}
+                                    onChange={(e) => {
+                                      const next = [...(section.subSections || [])];
+                                      next[subIdx] = {
+                                        ...next[subIdx],
+                                        content: e.target.value,
+                                      };
+                                      updateSection((sec) => ({
+                                        ...sec,
+                                        subSections: next,
+                                      }));
+                                    }}
+                                    placeholder="Sub-section content"
+                                    className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed"
+                                  />
+                                  {sub.image && (
+                                    <div className="pt-1 space-y-1">
+                                      <img
+                                        src={sub.image}
+                                        alt={sub.imageCaption || sub.title}
+                                        className="max-h-40 w-auto rounded-lg object-contain bg-slate-100 dark:bg-slate-800/60"
+                                        loading="lazy"
+                                      />
+                                      <input
+                                        type="text"
+                                        value={sub.imageCaption || ''}
+                                        onChange={(e) => {
+                                          const next = [...(section.subSections || [])];
+                                          next[subIdx] = {
+                                            ...next[subIdx],
+                                            imageCaption: e.target.value || undefined,
+                                          };
+                                          updateSection((sec) => ({
+                                            ...sec,
+                                            subSections: next,
+                                          }));
+                                        }}
+                                        placeholder="Optional image caption"
+                                        className={`${INLINE_INPUT_BASE} w-full text-[11px] font-mono text-slate-500 dark:text-slate-400`}
+                                      />
+                                    </div>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+
+                          {/* Section Photos */}
+                          {renderSectionImages(section, updateSection)}
+
+                          {/* Section Videos (real layout + inline editable title!) */}
+                          {section.media && section.media.length > 0 && (
+                            <div className="pt-2 space-y-4">
+                              <div
+                                className={
+                                  isVideosOnly && section.media.length > 1
+                                    ? 'grid grid-cols-1 md:grid-cols-2 gap-4'
+                                    : 'space-y-4 max-w-3xl mx-auto'
+                                }
+                              >
+                                {section.media.map((item, mIdx) => {
+                                  const isDirectVideo =
+                                    item.type === 'video' ||
+                                    item.url.endsWith('.mp4') ||
+                                    item.url.endsWith('.webm');
+                                  const videoId = item.url.includes('v=')
+                                    ? item.url.split('v=')[1]?.split('&')[0]
+                                    : item.url.split('/').pop();
+
+                                  return (
+                                    <div key={mIdx} className="space-y-2">
+                                      <div className="relative w-full aspect-video rounded-lg overflow-hidden bg-black flex items-center justify-center">
+                                        {isDirectVideo ? (
+                                          <video
+                                            src={item.url}
+                                            poster={item.poster}
+                                            controls
+                                            playsInline
+                                            preload="metadata"
+                                            className="w-full h-full object-contain"
+                                          />
+                                        ) : (
+                                          <iframe
+                                            src={`https://www.youtube.com/embed/${videoId}?rel=0&modestbranding=1`}
+                                            title={item.title || `Project Video ${mIdx + 1}`}
+                                            className="w-full h-full"
+                                            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                                            allowFullScreen
+                                          />
+                                        )}
+                                      </div>
+                                      <input
+                                        type="text"
+                                        value={item.title || ''}
+                                        onChange={(e) => {
+                                          const next = [...(section.media || [])];
+                                          next[mIdx] = {
+                                            ...next[mIdx],
+                                            title: e.target.value || undefined,
+                                          };
+                                          updateSection((sec) => ({
+                                            ...sec,
+                                            media: next,
+                                          }));
+                                        }}
+                                        placeholder="Click to add video title…"
+                                        className={`${INLINE_INPUT_BASE} w-full text-xs font-mono text-slate-500 dark:text-slate-400 ${
+                                          isVideosOnly && section.media!.length > 1
+                                            ? ''
+                                            : 'text-center'
+                                        }`}
+                                      />
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Quick Add Paragraph / Sub-Section buttons */}
+                          <div className="flex flex-wrap items-center gap-2 pt-1 opacity-55 group-hover/section:opacity-100 focus-within:opacity-100 transition-opacity">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateSection((sec) => ({
+                                  ...sec,
+                                  paragraphs: [...(sec.paragraphs || []), ''],
+                                }))
+                              }
+                              className="px-2 py-1 rounded bg-slate-100 dark:bg-slate-800 hover:bg-blue-600 hover:text-white text-[11px] font-mono text-slate-600 dark:text-slate-300 cursor-pointer inline-flex items-center gap-1 transition-colors"
+                            >
+                              <Plus size={11} />
+                              <span>Paragraph</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateSection((sec) => ({
+                                  ...sec,
+                                  subSections: [
+                                    ...(sec.subSections || []),
+                                    { title: 'New Sub-section', content: '' },
+                                  ],
+                                }))
+                              }
+                              className="px-2 py-1 rounded bg-slate-100 dark:bg-slate-800 hover:bg-blue-600 hover:text-white text-[11px] font-mono text-slate-600 dark:text-slate-300 cursor-pointer inline-flex items-center gap-1 transition-colors"
+                            >
+                              <Plus size={11} />
+                              <span>Sub-section</span>
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateActiveProject((p) => ({
+                          ...p,
+                          structuredSections: [
+                            ...(p.structuredSections || []),
+                            { heading: 'New Section', paragraphs: [''] },
+                          ],
+                        }))
+                      }
+                      className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-blue-600 hover:text-white text-xs font-mono text-slate-600 dark:text-slate-300 cursor-pointer inline-flex items-center gap-1.5 transition-colors"
+                    >
+                      <Plus size={12} />
+                      <span>Add Section</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    <div className="space-y-2.5 text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
+                      {activeProject.extendedDescription.map((para, idx) => (
+                        <div key={idx} className="group/ext flex items-start gap-2">
+                          <AutoTextarea
                             value={para}
                             onChange={(e) => {
-                              const next = [...(section.paragraphs || [])];
-                              next[pIdx] = e.target.value;
-                              updateSection((sec) => ({ ...sec, paragraphs: next }));
+                              const next = [...activeProject.extendedDescription];
+                              next[idx] = e.target.value;
+                              updateActiveProject((p) => ({
+                                ...p,
+                                extendedDescription: next,
+                              }));
                             }}
-                            className={SECTION_TEXTAREA_CLASS}
+                            className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed"
                           />
                           <button
                             type="button"
-                            onClick={() => {
-                              const next = (section.paragraphs || []).filter(
-                                (_, i) => i !== pIdx
-                              );
-                              updateSection((sec) => ({
-                                ...sec,
-                                paragraphs: next.length > 0 ? next : undefined,
-                              }));
-                            }}
-                            className="p-1.5 rounded bg-slate-900 hover:bg-rose-900/70 text-slate-400 hover:text-rose-200 cursor-pointer"
-                            aria-label="Remove section paragraph"
+                            onClick={() =>
+                              updateActiveProject((p) => ({
+                                ...p,
+                                extendedDescription: p.extendedDescription.filter(
+                                  (_, i) => i !== idx
+                                ),
+                              }))
+                            }
+                            className="opacity-0 group-hover/ext:opacity-100 focus:opacity-100 p-1 rounded bg-slate-100 dark:bg-slate-800 hover:bg-rose-600 hover:text-white text-slate-400 cursor-pointer shrink-0 transition-opacity"
+                            aria-label="Remove paragraph"
                           >
-                            <Trash2 size={12} />
+                            <Trash2 size={11} />
                           </button>
                         </div>
                       ))}
                     </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateActiveProject((p) => ({
+                            ...p,
+                            extendedDescription: [...p.extendedDescription, ''],
+                          }))
+                        }
+                        className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-blue-600 hover:text-white text-xs font-mono text-slate-600 dark:text-slate-300 cursor-pointer inline-flex items-center gap-1 transition-colors"
+                      >
+                        <Plus size={12} />
+                        <span>Add Paragraph</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateActiveProject((p) => ({
+                            ...p,
+                            structuredSections: [
+                              {
+                                heading: 'Project Overview',
+                                paragraphs:
+                                  p.extendedDescription.length > 0
+                                    ? [...p.extendedDescription]
+                                    : [''],
+                              },
+                            ],
+                          }))
+                        }
+                        className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-blue-600 hover:text-white text-xs font-mono text-slate-600 dark:text-slate-300 cursor-pointer inline-flex items-center gap-1 transition-colors"
+                      >
+                        <Plus size={12} />
+                        <span>Convert to Structured Sections</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
 
-                    {/* Section SubSections */}
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="font-mono text-[11px] uppercase tracking-wider text-slate-400">
-                          Sub-Sections
-                        </span>
+                {/* Exact Technical Specifications Grid */}
+                <div className="space-y-3 pt-2">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-mono font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      Technical Specifications
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateActiveProject((p) => ({
+                          ...p,
+                          specs: [...(p.specs || []), { label: 'Spec', value: '' }],
+                        }))
+                      }
+                      className="px-2 py-1 rounded bg-slate-100 dark:bg-slate-800 hover:bg-blue-600 hover:text-white text-[11px] font-mono text-slate-600 dark:text-slate-300 cursor-pointer inline-flex items-center gap-1 transition-colors"
+                    >
+                      <Plus size={11} />
+                      <span>Add Spec</span>
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 py-1">
+                    {(activeProject.specs || []).map((spec: ProjectSpec, idx) => (
+                      <div
+                        key={idx}
+                        className="group/spec relative bg-slate-100/70 dark:bg-slate-800/60 p-2.5 rounded-lg flex flex-col justify-between"
+                      >
                         <button
                           type="button"
                           onClick={() =>
-                            updateSection((sec) => ({
-                              ...sec,
-                              subSections: [
-                                ...(sec.subSections || []),
-                                { title: '', content: '' },
-                              ],
+                            updateActiveProject((p) => ({
+                              ...p,
+                              specs: (p.specs || []).filter((_, i) => i !== idx),
                             }))
                           }
-                          className="px-2 py-1 rounded bg-slate-900 hover:bg-slate-700 text-[11px] font-mono text-slate-300 cursor-pointer inline-flex items-center gap-1"
+                          className="opacity-0 group-hover/spec:opacity-100 focus:opacity-100 absolute top-1.5 right-1.5 p-1 rounded bg-white/80 dark:bg-slate-900/80 hover:bg-rose-600 hover:text-white text-slate-400 cursor-pointer transition-opacity"
+                          aria-label="Delete specification"
                         >
-                          <Plus size={11} />
-                          <span>Add Sub-Section</span>
+                          <Trash2 size={10} />
                         </button>
+                        <input
+                          type="text"
+                          value={spec.label}
+                          onChange={(e) => {
+                            const next = [...(activeProject.specs || [])];
+                            next[idx] = { ...next[idx], label: e.target.value };
+                            updateActiveProject((p) => ({ ...p, specs: next }));
+                          }}
+                          placeholder="Label"
+                          className={`${INLINE_INPUT_BASE} text-[11px] font-mono text-slate-500 dark:text-slate-400 pr-5`}
+                        />
+                        <AutoTextarea
+                          value={spec.value}
+                          onChange={(e) => {
+                            const next = [...(activeProject.specs || [])];
+                            next[idx] = { ...next[idx], value: e.target.value };
+                            updateActiveProject((p) => ({ ...p, specs: next }));
+                          }}
+                          placeholder="Value"
+                          className="text-sm font-semibold text-slate-900 dark:text-slate-100 mt-0.5"
+                        />
                       </div>
-                      {(section.subSections || []).map((sub: SubSection, subIdx) => (
-                        <div
-                          key={subIdx}
-                          className="rounded-lg bg-slate-900/70 p-3 space-y-2"
+                    ))}
+                  </div>
+                </div>
+
+                {/* Exact Materials & Manufacturing Methods */}
+                <div className="space-y-3 pt-2">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-mono font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      Materials &amp; Manufacturing Methods
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateActiveProject((p) => ({
+                          ...p,
+                          materialsAndManufacturing: [
+                            ...(p.materialsAndManufacturing || []),
+                            '',
+                          ],
+                        }))
+                      }
+                      className="px-2 py-1 rounded bg-slate-100 dark:bg-slate-800 hover:bg-blue-600 hover:text-white text-[11px] font-mono text-slate-600 dark:text-slate-300 cursor-pointer inline-flex items-center gap-1 transition-colors"
+                    >
+                      <Plus size={11} />
+                      <span>Add Item</span>
+                    </button>
+                  </div>
+                  <ul className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2 text-xs font-mono text-slate-700 dark:text-slate-300">
+                    {(activeProject.materialsAndManufacturing || []).map((item, idx) => (
+                      <li key={idx} className="group/mat flex items-start gap-2">
+                        <span className="text-slate-400 dark:text-slate-600 font-bold select-none pt-0.5">
+                          •
+                        </span>
+                        <AutoTextarea
+                          value={item}
+                          onChange={(e) => {
+                            const next = [
+                              ...(activeProject.materialsAndManufacturing || []),
+                            ];
+                            next[idx] = e.target.value;
+                            updateActiveProject((p) => ({
+                              ...p,
+                              materialsAndManufacturing: next,
+                            }));
+                          }}
+                          className="text-xs font-mono text-slate-700 dark:text-slate-300"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateActiveProject((p) => ({
+                              ...p,
+                              materialsAndManufacturing: (
+                                p.materialsAndManufacturing || []
+                              ).filter((_, i) => i !== idx),
+                            }))
+                          }
+                          className="opacity-0 group-hover/mat:opacity-100 focus:opacity-100 p-1 rounded bg-slate-100 dark:bg-slate-800 hover:bg-rose-600 hover:text-white text-slate-400 cursor-pointer shrink-0 transition-opacity"
+                          aria-label="Delete material item"
                         >
-                          <div className="flex items-center gap-2">
-                            <input
-                              type="text"
-                              value={sub.title}
-                              onChange={(e) => {
-                                const next = [...(section.subSections || [])];
-                                next[subIdx] = { ...next[subIdx], title: e.target.value };
-                                updateSection((sec) => ({ ...sec, subSections: next }));
-                              }}
-                              placeholder="Sub-section title"
-                              className={SECTION_INPUT_CLASS}
-                            />
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const next = (section.subSections || []).filter(
-                                  (_, i) => i !== subIdx
-                                );
-                                updateSection((sec) => ({
-                                  ...sec,
-                                  subSections: next.length > 0 ? next : undefined,
-                                }));
-                              }}
-                              className="p-2 rounded-lg bg-slate-950 hover:bg-rose-900/70 text-slate-400 hover:text-rose-200 cursor-pointer"
-                              aria-label="Delete sub-section"
-                            >
-                              <Trash2 size={12} />
-                            </button>
-                          </div>
-                          <textarea
-                            rows={2}
-                            value={sub.content}
-                            onChange={(e) => {
-                              const next = [...(section.subSections || [])];
-                              next[subIdx] = { ...next[subIdx], content: e.target.value };
-                              updateSection((sec) => ({ ...sec, subSections: next }));
-                            }}
-                            placeholder="Sub-section content"
-                            className={SECTION_TEXTAREA_CLASS}
-                          />
-                          {sub.image && (
-                            <div className="space-y-1">
-                              <div className="font-mono text-[10px] text-slate-500 truncate">
-                                image: {sub.image}
-                              </div>
-                              <input
-                                type="text"
-                                value={sub.imageCaption || ''}
-                                onChange={(e) => {
-                                  const next = [...(section.subSections || [])];
-                                  next[subIdx] = {
-                                    ...next[subIdx],
-                                    imageCaption: e.target.value || undefined,
-                                  };
-                                  updateSection((sec) => ({ ...sec, subSections: next }));
-                                }}
-                                placeholder="Sub-section image caption"
-                                className={SECTION_INPUT_CLASS}
-                              />
-                            </div>
-                          )}
+                          <Trash2 size={10} />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+
+                {/* Exact Engineering Challenges & Solutions */}
+                <div className="space-y-3 pt-2">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-mono font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      Engineering Challenges &amp; Solutions
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateActiveProject((p) => ({
+                          ...p,
+                          keyChallenges: [...(p.keyChallenges || []), ''],
+                        }))
+                      }
+                      className="px-2 py-1 rounded bg-slate-100 dark:bg-slate-800 hover:bg-blue-600 hover:text-white text-[11px] font-mono text-slate-600 dark:text-slate-300 cursor-pointer inline-flex items-center gap-1 transition-colors"
+                    >
+                      <Plus size={11} />
+                      <span>Add Challenge</span>
+                    </button>
+                  </div>
+                  <ul className="space-y-2.5 text-xs sm:text-sm text-slate-700 dark:text-slate-300">
+                    {(activeProject.keyChallenges || []).map((challenge, idx) => (
+                      <li
+                        key={idx}
+                        className="group/ch bg-slate-100/60 dark:bg-slate-800/60 p-3 rounded-lg leading-relaxed flex items-start gap-2.5"
+                      >
+                        <span className="text-blue-500 dark:text-blue-400 font-bold select-none pt-0.5">
+                          •
+                        </span>
+                        <AutoTextarea
+                          value={challenge}
+                          onChange={(e) => {
+                            const next = [...(activeProject.keyChallenges || [])];
+                            next[idx] = e.target.value;
+                            updateActiveProject((p) => ({ ...p, keyChallenges: next }));
+                          }}
+                          className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateActiveProject((p) => ({
+                              ...p,
+                              keyChallenges: (p.keyChallenges || []).filter(
+                                (_, i) => i !== idx
+                              ),
+                            }))
+                          }
+                          className="opacity-0 group-hover/ch:opacity-100 focus:opacity-100 p-1 rounded bg-white/80 dark:bg-slate-900/80 hover:bg-rose-600 hover:text-white text-slate-400 cursor-pointer shrink-0 transition-opacity"
+                          aria-label="Delete challenge"
+                        >
+                          <Trash2 size={11} />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+
+                {/* Optional Media Gallery Captions */}
+                {activeProject.mediaGallery && activeProject.mediaGallery.length > 0 && (
+                  <div className="space-y-3 pt-2">
+                    <h3 className="text-xs font-mono font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      Media Gallery Captions ({activeProject.mediaGallery.length})
+                    </h3>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      {activeProject.mediaGallery.map((item, idx) => (
+                        <div key={idx}>
+                          {renderEditableImageCard(item, (nextItem) => {
+                            const next = [...(activeProject.mediaGallery || [])];
+                            next[idx] = nextItem;
+                            updateActiveProject((p) => ({ ...p, mediaGallery: next }));
+                          })}
                         </div>
                       ))}
                     </div>
-
-                    {renderMediaCaptionEditors(section.images, 'Section Images', (next) =>
-                      updateSection((sec) => ({ ...sec, images: next }))
-                    )}
-                    {renderMediaCaptionEditors(
-                      section.carouselImages,
-                      'Carousel Images',
-                      (next) => updateSection((sec) => ({ ...sec, carouselImages: next }))
-                    )}
-                    {renderMediaCaptionEditors(section.media, 'Section Media', (next) =>
-                      updateSection((sec) => ({ ...sec, media: next }))
-                    )}
                   </div>
-                );
-              })}
+                )}
+              </div>
             </div>
           </section>
-
-          {/* 4. Technical Specifications */}
-          <section className="bg-slate-900 rounded-2xl p-5 sm:p-6 space-y-4">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="font-mono text-xs font-bold uppercase tracking-wider text-blue-400">
-                4. Technical Specifications ({activeProject.specs?.length || 0})
-              </h2>
-              <button
-                type="button"
-                onClick={() =>
-                  updateActiveProject((p) => ({
-                    ...p,
-                    specs: [...(p.specs || []), { label: '', value: '' }],
-                  }))
-                }
-                className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-mono text-slate-200 cursor-pointer inline-flex items-center gap-1"
-              >
-                <Plus size={12} />
-                <span>Add Spec</span>
-              </button>
-            </div>
-
-            <div className="space-y-2">
-              {(activeProject.specs || []).map((spec: ProjectSpec, spIdx) => (
-                <div key={spIdx} className="grid grid-cols-1 sm:grid-cols-[1fr_1.5fr_auto] gap-2 items-center">
-                  <input
-                    type="text"
-                    value={spec.label}
-                    onChange={(e) => {
-                      const next = [...(activeProject.specs || [])];
-                      next[spIdx] = { ...next[spIdx], label: e.target.value };
-                      updateActiveProject((p) => ({ ...p, specs: next }));
-                    }}
-                    placeholder="Label (e.g. Payload Capacity)"
-                    className={SECTION_INPUT_CLASS}
-                  />
-                  <input
-                    type="text"
-                    value={spec.value}
-                    onChange={(e) => {
-                      const next = [...(activeProject.specs || [])];
-                      next[spIdx] = { ...next[spIdx], value: e.target.value };
-                      updateActiveProject((p) => ({ ...p, specs: next }));
-                    }}
-                    placeholder="Value"
-                    className={SECTION_INPUT_CLASS}
-                  />
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      disabled={spIdx === 0}
-                      onClick={() =>
-                        updateActiveProject((p) => ({
-                          ...p,
-                          specs: moveItem(p.specs || [], spIdx, spIdx - 1),
-                        }))
-                      }
-                      className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 disabled:opacity-30 cursor-pointer"
-                      aria-label="Move spec up"
-                    >
-                      <ArrowUp size={12} />
-                    </button>
-                    <button
-                      type="button"
-                      disabled={spIdx === (activeProject.specs?.length || 1) - 1}
-                      onClick={() =>
-                        updateActiveProject((p) => ({
-                          ...p,
-                          specs: moveItem(p.specs || [], spIdx, spIdx + 1),
-                        }))
-                      }
-                      className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 disabled:opacity-30 cursor-pointer"
-                      aria-label="Move spec down"
-                    >
-                      <ArrowDown size={12} />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        updateActiveProject((p) => ({
-                          ...p,
-                          specs: (p.specs || []).filter((_, i) => i !== spIdx),
-                        }))
-                      }
-                      className="p-2 rounded-lg bg-slate-800 hover:bg-rose-900/70 text-slate-300 hover:text-rose-200 cursor-pointer"
-                      aria-label="Delete spec"
-                    >
-                      <Trash2 size={12} />
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </section>
-
-          {/* 5. Materials & Manufacturing + Engineering Challenges */}
-          <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
-            <section className="bg-slate-900 rounded-2xl p-5 sm:p-6 space-y-4">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="font-mono text-xs font-bold uppercase tracking-wider text-blue-400">
-                  5. Materials & Manufacturing
-                </h2>
-                <button
-                  type="button"
-                  onClick={() =>
-                    updateActiveProject((p) => ({
-                      ...p,
-                      materialsAndManufacturing: [
-                        ...(p.materialsAndManufacturing || []),
-                        '',
-                      ],
-                    }))
-                  }
-                  className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-mono text-slate-200 cursor-pointer inline-flex items-center gap-1"
-                >
-                  <Plus size={12} />
-                  <span>Add Item</span>
-                </button>
-              </div>
-              <div className="space-y-2">
-                {(activeProject.materialsAndManufacturing || []).map((mat, mIdx) => (
-                  <div key={mIdx} className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      value={mat}
-                      onChange={(e) => {
-                        const next = [...(activeProject.materialsAndManufacturing || [])];
-                        next[mIdx] = e.target.value;
-                        updateActiveProject((p) => ({
-                          ...p,
-                          materialsAndManufacturing: next,
-                        }));
-                      }}
-                      className={SECTION_INPUT_CLASS}
-                    />
-                    <button
-                      type="button"
-                      onClick={() =>
-                        updateActiveProject((p) => ({
-                          ...p,
-                          materialsAndManufacturing: (
-                            p.materialsAndManufacturing || []
-                          ).filter((_, i) => i !== mIdx),
-                        }))
-                      }
-                      className="p-2 rounded-lg bg-slate-800 hover:bg-rose-900/70 text-slate-300 hover:text-rose-200 cursor-pointer"
-                      aria-label="Delete material item"
-                    >
-                      <Trash2 size={12} />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </section>
-
-            <section className="bg-slate-900 rounded-2xl p-5 sm:p-6 space-y-4">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="font-mono text-xs font-bold uppercase tracking-wider text-blue-400">
-                  6. Engineering Challenges
-                </h2>
-                <button
-                  type="button"
-                  onClick={() =>
-                    updateActiveProject((p) => ({
-                      ...p,
-                      keyChallenges: [...(p.keyChallenges || []), ''],
-                    }))
-                  }
-                  className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-mono text-slate-200 cursor-pointer inline-flex items-center gap-1"
-                >
-                  <Plus size={12} />
-                  <span>Add Challenge</span>
-                </button>
-              </div>
-              <div className="space-y-2">
-                {(activeProject.keyChallenges || []).map((ch, cIdx) => (
-                  <div key={cIdx} className="flex items-start gap-2">
-                    <textarea
-                      rows={2}
-                      value={ch}
-                      onChange={(e) => {
-                        const next = [...(activeProject.keyChallenges || [])];
-                        next[cIdx] = e.target.value;
-                        updateActiveProject((p) => ({ ...p, keyChallenges: next }));
-                      }}
-                      className={SECTION_TEXTAREA_CLASS}
-                    />
-                    <button
-                      type="button"
-                      onClick={() =>
-                        updateActiveProject((p) => ({
-                          ...p,
-                          keyChallenges: (p.keyChallenges || []).filter(
-                            (_, i) => i !== cIdx
-                          ),
-                        }))
-                      }
-                      className="p-2 rounded-lg bg-slate-800 hover:bg-rose-900/70 text-slate-300 hover:text-rose-200 cursor-pointer"
-                      aria-label="Delete challenge"
-                    >
-                      <Trash2 size={12} />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </section>
-          </div>
-
-          {/* 7. Media Gallery Captions */}
-          {activeProject.mediaGallery && activeProject.mediaGallery.length > 0 && (
-            <section className="bg-slate-900 rounded-2xl p-5 sm:p-6 space-y-3">
-              <h2 className="font-mono text-xs font-bold uppercase tracking-wider text-blue-400">
-                7. Media Gallery Captions
-              </h2>
-              {renderMediaCaptionEditors(
-                activeProject.mediaGallery,
-                'Gallery Items',
-                (next) => updateActiveProject((p) => ({ ...p, mediaGallery: next }))
-              )}
-            </section>
-          )}
         </main>
       </div>
-
-      {/* Live Preview Modal */}
-      <ProjectModal
-        project={previewProject}
-        onClose={() => setPreviewProject(null)}
-      />
     </div>
   );
 };
