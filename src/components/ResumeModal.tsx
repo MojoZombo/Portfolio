@@ -4,7 +4,6 @@ import {
   Download,
   Mail,
   Linkedin,
-  Phone,
   Globe,
   GraduationCap,
   Wrench,
@@ -207,10 +206,6 @@ export const ResumeModal: React.FC<ResumeModalProps> = ({ isOpen, onClose }) => 
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs font-mono text-slate-600 dark:text-slate-300">
-                    <a href="tel:2069796842" className="inline-flex items-center gap-1.5 hover:text-blue-500">
-                      <Phone size={12} />
-                      <span>(206) 979-6842</span>
-                    </a>
                     <a href="mailto:fann@berkeley.edu" className="inline-flex items-center gap-1.5 hover:text-blue-500">
                       <Mail size={12} />
                       <span>fann@berkeley.edu</span>
