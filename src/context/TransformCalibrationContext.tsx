@@ -1601,9 +1601,9 @@ const BUILTIN_MODEL_DEFAULTS: Record<string, Partial<RegisteredModelDefaults>> =
   },
   'bottle-scrubber': {
     modelId: 'bottle-scrubber',
-    offset: [0.00, 0.004, 0.00],
+    offset: [0.00, 0.046, 0.00],
     rotation: [0, 0, 0],
-    scale: 12.3,
+    scale: 10.0,
     defaultColors: {
       0: '#cbd5e1', // newspring-1
       1: '#0d9488', // Scrub attachment jadenedit-1
