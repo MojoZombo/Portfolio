@@ -22,6 +22,11 @@ const CADStudioWorkbench = lazy(async () => {
 const PosterBakerPage = lazy(() =>
   import('./components/poster/PosterBakerPage').then((m) => ({ default: m.PosterBakerPage }))
 );
+const ProjectTextEditorPage = lazy(() =>
+  import('./components/editor/ProjectTextEditorPage').then((m) => ({
+    default: m.ProjectTextEditorPage,
+  }))
+);
 import { ResumeModal } from './components/ResumeModal';
 import { projectsData } from './data/projectsData';
 import { Project } from './types/project';
@@ -85,7 +90,7 @@ export const App: React.FC = () => {
   }, []);
   const [selectedProject, setSelectedProject] = useState<Project | null>(() => {
     const rawHash = window.location.hash.replace(/^#\/?/, '');
-    if (rawHash && rawHash !== 'resume' && rawHash !== 'studio' && rawHash !== 'baker') {
+    if (rawHash && rawHash !== 'resume' && rawHash !== 'studio' && rawHash !== 'baker' && rawHash !== 'editor') {
       return projectsData.find(p => p.id === rawHash) || null;
     }
     return null;
@@ -143,27 +148,36 @@ export const App: React.FC = () => {
       window.location.search.includes('baker=true')
     );
   });
+  const [isEditorOpen, setIsEditorOpen] = useState<boolean>(() => {
+    return (
+      window.location.hash === '#editor' ||
+      window.location.hash === '#/editor' ||
+      window.location.search.includes('editor=true')
+    );
+  });
 
-  // Listen for hash changes (e.g. #resume, #studio, #baker, #tesla-actuator, etc.)
+  // Listen for hash changes (e.g. #resume, #studio, #baker, #editor, #tesla-actuator, etc.)
   useEffect(() => {
     const handleHashChange = () => {
       const rawHash = window.location.hash.replace(/^#\/?/, '');
       const isResume = rawHash === 'resume' || window.location.search.includes('resume=true');
       const isStudio = rawHash === 'studio' || window.location.search.includes('studio=true');
       const isBaker = rawHash === 'baker' || window.location.search.includes('baker=true');
+      const isEditor = rawHash === 'editor' || window.location.search.includes('editor=true');
 
       setIsResumeOpen(isResume);
       setIsStudioOpen(isStudio);
       setIsBakerOpen(isBaker);
-      if (isResume || isStudio || isBaker || rawHash) {
+      setIsEditorOpen(isEditor);
+      if (isResume || isStudio || isBaker || isEditor || rawHash) {
         setIsProjectIndexOpen(false);
       }
 
-      if (isStudio || isBaker) {
+      if (isStudio || isBaker || isEditor) {
         window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
       }
 
-      if (!isResume && !isStudio && !isBaker && rawHash) {
+      if (!isResume && !isStudio && !isBaker && !isEditor && rawHash) {
         const found = projectsData.find(p => p.id === rawHash);
         setSelectedProject(found || null);
       } else if (!rawHash) {
@@ -261,7 +275,7 @@ export const App: React.FC = () => {
   }, []);
 
   useLayoutEffect(() => {
-    if (!isMobileViewport || isBakerOpen || isStudioOpen) return;
+    if (!isMobileViewport || isBakerOpen || isStudioOpen || isEditorOpen) return;
 
     let cancelled = false;
     const centersRef: number[] = [];
@@ -608,7 +622,23 @@ export const App: React.FC = () => {
         }
       });
     };
-  }, [isMobileViewport, isBakerOpen, isStudioOpen]);
+  }, [isMobileViewport, isBakerOpen, isStudioOpen, isEditorOpen]);
+
+  // If in dedicated Project Text Editor mode, render full-screen Editor
+  if (isEditorOpen) {
+    return (
+      <Suspense fallback={null}>
+        <ProjectTextEditorPage
+          onExit={() => {
+            setIsEditorOpen(false);
+            if (window.location.hash === '#editor') {
+              window.history.pushState(null, '', window.location.pathname);
+            }
+          }}
+        />
+      </Suspense>
+    );
+  }
 
   // If in dedicated Poster Baker mode, render full-screen Poster Baker
   if (isBakerOpen) {

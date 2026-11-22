@@ -55,6 +55,44 @@ function posterSavePlugin(): Plugin {
   };
 }
 
+function projectsSavePlugin(): Plugin {
+  return {
+    name: 'projects-save-plugin',
+    configureServer(server) {
+      server.middlewares.use('/api/save-projects-data', (req, res) => {
+        if (req.method === 'POST') {
+          let body = '';
+          req.on('data', chunk => {
+            body += chunk;
+          });
+          req.on('end', async () => {
+            try {
+              const { content } = JSON.parse(body);
+              if (
+                typeof content === 'string' &&
+                content.includes("import { Project } from '../types/project';") &&
+                content.includes('export const projectsData: Project[] = [')
+              ) {
+                const targetPath = path.resolve(__dirname, 'src/data/projectsData.ts');
+                await writeFileWithRetry(targetPath, Buffer.from(content, 'utf-8'));
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ success: true, file: 'src/data/projectsData.ts' }));
+                return;
+              }
+            } catch (err: any) {
+              res.writeHead(500, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ success: false, error: err.message }));
+              return;
+            }
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ success: false, error: 'Invalid projectsData payload' }));
+          });
+        }
+      });
+    },
+  };
+}
+
 function posterVersionPlugin(): Plugin {
   return {
     name: 'poster-version-plugin',
@@ -77,7 +115,7 @@ function posterVersionPlugin(): Plugin {
 
 // https://vitejs.dev/config/
 export default defineConfig({
-  plugins: [react(), posterSavePlugin(), posterVersionPlugin()],
+  plugins: [react(), posterSavePlugin(), projectsSavePlugin(), posterVersionPlugin()],
   base: './', // Ensures assets load properly on GitHub Pages, Vercel, or custom domains
   build: {
     rollupOptions: {
