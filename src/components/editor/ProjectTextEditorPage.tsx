@@ -8,6 +8,12 @@ import { CompanyLogo } from '../CompanyLogo';
 import { ModelViewer } from '../../canvas/ModelViewer';
 import { serializeProjectsData } from './serializeProjectsData';
 import {
+  PROJECT_SUGGESTIONS,
+  RESUME_AND_ROLE_TAG_GROUPS,
+  COMMON_SPEC_TEMPLATES,
+  SpecSuggestion,
+} from './editorSuggestions';
+import {
   ArrowLeft,
   Save,
   ChevronLeft,
@@ -28,6 +34,7 @@ import {
   ExternalLink,
   Box,
   SlidersHorizontal,
+  Sparkles,
 } from 'lucide-react';
 
 function cloneProjects(list: Project[]): Project[] {
@@ -67,9 +74,16 @@ const AutoTextarea: React.FC<AutoTextareaProps> = ({ value, className = '', ...r
   useEffect(() => {
     const el = ref.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(syncHeight);
+    let rafId = 0;
+    const ro = new ResizeObserver(() => {
+      window.cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(syncHeight);
+    });
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      ro.disconnect();
+    };
   }, [syncHeight]);
 
   return (
@@ -99,6 +113,13 @@ export const ProjectTextEditorPage: React.FC<{ onExit: () => void }> = ({ onExit
   const [reviewedIds, setReviewedIds] = useState<Record<string, boolean>>({});
   const [showLive3D, setShowLive3D] = useState(false);
   const [showMetaDrawer, setShowMetaDrawer] = useState(false);
+  const [showSuggestions, setShowSuggestions] = useState(true);
+  const [showTagSuggestions, setShowTagSuggestions] = useState(true);
+  const [activeTagGroup, setActiveTagGroup] = useState<
+    'project' | 'resume' | 'mechanisms' | 'robotics'
+  >('project');
+  const [showSpecSuggestions, setShowSpecSuggestions] = useState(true);
+  const [activeSpecTab, setActiveSpecTab] = useState<'project' | 'templates'>('project');
   const [newTagInput, setNewTagInput] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [statusBanner, setStatusBanner] = useState<{
@@ -117,6 +138,66 @@ export const ProjectTextEditorPage: React.FC<{ onExit: () => void }> = ({ onExit
   }, [activeIndex]);
 
   const activeProject = projects[activeIndex] || projects[0];
+  const projectSuggestion = useMemo(
+    () =>
+      (activeProject && PROJECT_SUGGESTIONS[activeProject.id]) || {
+        tags: [],
+        specs: [],
+      },
+    [activeProject]
+  );
+
+  const existingTagsLower = useMemo(
+    () => new Set((activeProject?.tags || []).map((t) => t.trim().toLowerCase())),
+    [activeProject?.tags]
+  );
+
+  const existingSpecLabelsLower = useMemo(
+    () => new Set((activeProject?.specs || []).map((s) => s.label.trim().toLowerCase())),
+    [activeProject?.specs]
+  );
+
+  const updateActiveProject = useCallback(
+    (updater: (prev: Project) => Project) => {
+      setProjects((prevList) =>
+        prevList.map((item, idx) => (idx === activeIndex ? updater(item) : item))
+      );
+    },
+    [activeIndex]
+  );
+
+  const handleToggleSuggestedTag = useCallback(
+    (tag: string) => {
+      const norm = tag.trim().toLowerCase();
+      updateActiveProject((p) => {
+        const exists = p.tags.some((t) => t.trim().toLowerCase() === norm);
+        return {
+          ...p,
+          tags: exists
+            ? p.tags.filter((t) => t.trim().toLowerCase() !== norm)
+            : [...p.tags, tag],
+        };
+      });
+    },
+    [updateActiveProject]
+  );
+
+  const handleAddSuggestedSpec = useCallback(
+    (spec: SpecSuggestion) => {
+      const norm = spec.label.trim().toLowerCase();
+      updateActiveProject((p) => {
+        const current = p.specs || [];
+        if (current.some((s) => s.label.trim().toLowerCase() === norm)) {
+          return p;
+        }
+        return {
+          ...p,
+          specs: [...current, { label: spec.label, value: spec.value }],
+        };
+      });
+    },
+    [updateActiveProject]
+  );
 
   const dirtyById = useMemo(() => {
     const map: Record<string, boolean> = {};
@@ -149,15 +230,6 @@ export const ProjectTextEditorPage: React.FC<{ onExit: () => void }> = ({ onExit
         );
       });
   }, [projects, searchQuery]);
-
-  const updateActiveProject = useCallback(
-    (updater: (prev: Project) => Project) => {
-      setProjects((prevList) =>
-        prevList.map((item, idx) => (idx === activeIndex ? updater(item) : item))
-      );
-    },
-    [activeIndex]
-  );
 
   const handleSaveToFile = useCallback(async () => {
     setIsSaving(true);
@@ -412,6 +484,20 @@ export const ProjectTextEditorPage: React.FC<{ onExit: () => void }> = ({ onExit
             aria-label="Toggle Light / Dark Mode"
           >
             {isDark ? <Sun size={14} /> : <Moon size={14} />}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowSuggestions((v) => !v)}
+            className={`px-2.5 py-1.5 rounded-lg cursor-pointer inline-flex items-center gap-1.5 transition-colors ${
+              showSuggestions
+                ? 'bg-blue-600 text-white'
+                : 'bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200'
+            }`}
+            title="Show or hide suggested tags and specifications"
+          >
+            <Sparkles size={13} />
+            <span className="hidden sm:inline">Suggestions</span>
           </button>
 
           <button
@@ -906,7 +992,90 @@ export const ProjectTextEditorPage: React.FC<{ onExit: () => void }> = ({ onExit
                       </button>
                     )}
                   </div>
+                  {showSuggestions && (
+                    <button
+                      type="button"
+                      onClick={() => setShowTagSuggestions((v) => !v)}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 text-xs rounded font-mono cursor-pointer transition-colors ${
+                        showTagSuggestions
+                          ? 'bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                          : 'bg-slate-100 dark:bg-slate-800/50 text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      <Sparkles size={11} />
+                      <span>{showTagSuggestions ? 'Hide Suggestions' : 'Suggest Tags'}</span>
+                    </button>
+                  )}
                 </div>
+
+                {/* Inline Tag Suggestions Tray */}
+                {showSuggestions && showTagSuggestions && (
+                  <div className="rounded-xl bg-slate-100/80 dark:bg-slate-800/40 p-3 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-semibold uppercase tracking-wider text-blue-600 dark:text-blue-400">
+                        <Sparkles size={12} />
+                        <span>Suggested Tags</span>
+                      </span>
+                      <div className="flex flex-wrap items-center gap-1 font-mono text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => setActiveTagGroup('project')}
+                          className={`px-2 py-0.5 rounded cursor-pointer transition-colors ${
+                            activeTagGroup === 'project'
+                              ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold'
+                              : 'bg-white/80 dark:bg-slate-900/60 text-slate-600 dark:text-slate-300 hover:bg-blue-600 hover:text-white'
+                          }`}
+                        >
+                          For this project
+                        </button>
+                        {RESUME_AND_ROLE_TAG_GROUPS.map((grp) => (
+                          <button
+                            key={grp.id}
+                            type="button"
+                            onClick={() => setActiveTagGroup(grp.id)}
+                            className={`px-2 py-0.5 rounded cursor-pointer transition-colors ${
+                              activeTagGroup === grp.id
+                                ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold'
+                                : 'bg-white/80 dark:bg-slate-900/60 text-slate-600 dark:text-slate-300 hover:bg-blue-600 hover:text-white'
+                            }`}
+                          >
+                            {grp.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5">
+                      {(activeTagGroup === 'project'
+                        ? projectSuggestion.tags
+                        : RESUME_AND_ROLE_TAG_GROUPS.find((g) => g.id === activeTagGroup)
+                            ?.tags || []
+                      ).map((tag) => {
+                        const isAdded = existingTagsLower.has(tag.trim().toLowerCase());
+                        return (
+                          <button
+                            key={tag}
+                            type="button"
+                            onClick={() => handleToggleSuggestedTag(tag)}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-mono cursor-pointer transition-colors ${
+                              isAdded
+                                ? 'bg-emerald-600/15 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 font-medium'
+                                : 'bg-white/90 dark:bg-slate-900/70 text-slate-700 dark:text-slate-200 hover:bg-blue-600 hover:text-white'
+                            }`}
+                            title={
+                              isAdded
+                                ? 'Click to remove tag from project'
+                                : 'Click to add tag to project'
+                            }
+                          >
+                            <span>{isAdded ? '✓' : '+'}</span>
+                            <span>{tag}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
                 {/* Exact Structured Sections (or Extended Description fallback) */}
                 {activeProject.structuredSections &&
@@ -1329,23 +1498,39 @@ export const ProjectTextEditorPage: React.FC<{ onExit: () => void }> = ({ onExit
 
                 {/* Exact Technical Specifications Grid */}
                 <div className="space-y-3 pt-2">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="text-xs font-mono font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                       Technical Specifications
                     </h3>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        updateActiveProject((p) => ({
-                          ...p,
-                          specs: [...(p.specs || []), { label: 'Spec', value: '' }],
-                        }))
-                      }
-                      className="px-2 py-1 rounded bg-slate-100 dark:bg-slate-800 hover:bg-blue-600 hover:text-white text-[11px] font-mono text-slate-600 dark:text-slate-300 cursor-pointer inline-flex items-center gap-1 transition-colors"
-                    >
-                      <Plus size={11} />
-                      <span>Add Spec</span>
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      {showSuggestions && (
+                        <button
+                          type="button"
+                          onClick={() => setShowSpecSuggestions((v) => !v)}
+                          className={`px-2 py-1 rounded text-[11px] font-mono cursor-pointer inline-flex items-center gap-1 transition-colors ${
+                            showSpecSuggestions
+                              ? 'bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                              : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-blue-600 hover:text-white'
+                          }`}
+                        >
+                          <Sparkles size={11} />
+                          <span>{showSpecSuggestions ? 'Hide Suggestions' : 'Suggest Specs'}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateActiveProject((p) => ({
+                            ...p,
+                            specs: [...(p.specs || []), { label: 'Spec', value: '' }],
+                          }))
+                        }
+                        className="px-2 py-1 rounded bg-slate-100 dark:bg-slate-800 hover:bg-blue-600 hover:text-white text-[11px] font-mono text-slate-600 dark:text-slate-300 cursor-pointer inline-flex items-center gap-1 transition-colors"
+                      >
+                        <Plus size={11} />
+                        <span>Add Spec</span>
+                      </button>
+                    </div>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 py-1">
                     {(activeProject.specs || []).map((spec: ProjectSpec, idx) => (
@@ -1390,6 +1575,145 @@ export const ProjectTextEditorPage: React.FC<{ onExit: () => void }> = ({ onExit
                       </div>
                     ))}
                   </div>
+
+                  {/* Inline Specification Suggestions Tray */}
+                  {showSuggestions && showSpecSuggestions && (
+                    <div className="rounded-xl bg-slate-100/80 dark:bg-slate-800/40 p-3.5 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-semibold uppercase tracking-wider text-blue-600 dark:text-blue-400">
+                          <Sparkles size={12} />
+                          <span>Suggested Specifications</span>
+                        </span>
+                        <div className="flex flex-wrap items-center gap-1 font-mono text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => setActiveSpecTab('project')}
+                            className={`px-2 py-0.5 rounded cursor-pointer transition-colors ${
+                              activeSpecTab === 'project'
+                                ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold'
+                                : 'bg-white/80 dark:bg-slate-900/60 text-slate-600 dark:text-slate-300 hover:bg-blue-600 hover:text-white'
+                            }`}
+                          >
+                            For this project
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setActiveSpecTab('templates')}
+                            className={`px-2 py-0.5 rounded cursor-pointer transition-colors ${
+                              activeSpecTab === 'templates'
+                                ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold'
+                                : 'bg-white/80 dark:bg-slate-900/60 text-slate-600 dark:text-slate-300 hover:bg-blue-600 hover:text-white'
+                            }`}
+                          >
+                            Common Robotics / Mechanisms
+                          </button>
+                        </div>
+                      </div>
+
+                      {activeSpecTab === 'project' ? (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                          {projectSuggestion.specs.map((spec) => {
+                            const isAdded = existingSpecLabelsLower.has(
+                              spec.label.trim().toLowerCase()
+                            );
+                            return (
+                              <button
+                                key={spec.label}
+                                type="button"
+                                disabled={isAdded}
+                                onClick={() => handleAddSuggestedSpec(spec)}
+                                className={`p-2.5 rounded-lg text-left flex flex-col justify-between transition-colors ${
+                                  isAdded
+                                    ? 'bg-emerald-500/10 dark:bg-emerald-500/15 opacity-80 cursor-default'
+                                    : 'bg-white/90 dark:bg-slate-900/70 hover:bg-blue-500/10 dark:hover:bg-blue-500/15 cursor-pointer'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-2 w-full">
+                                  <span
+                                    className={`text-[11px] font-mono font-semibold ${
+                                      isAdded
+                                        ? 'text-emerald-700 dark:text-emerald-300'
+                                        : 'text-blue-600 dark:text-blue-400'
+                                    }`}
+                                  >
+                                    {isAdded ? `✓ ${spec.label}` : `+ ${spec.label}`}
+                                  </span>
+                                  {isAdded && (
+                                    <span className="font-mono text-[10px] text-emerald-700 dark:text-emerald-300">
+                                      Added
+                                    </span>
+                                  )}
+                                </div>
+                                <span className="text-xs font-medium text-slate-800 dark:text-slate-100 mt-1">
+                                  {spec.value}
+                                </span>
+                                {spec.hint && (
+                                  <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400 mt-1">
+                                    {spec.hint}
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <div className="space-y-3.5">
+                          {COMMON_SPEC_TEMPLATES.map((group) => (
+                            <div key={group.category} className="space-y-1.5">
+                              <div className="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                {group.category}
+                              </div>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                                {group.specs.map((spec) => {
+                                  const isAdded = existingSpecLabelsLower.has(
+                                    spec.label.trim().toLowerCase()
+                                  );
+                                  return (
+                                    <button
+                                      key={spec.label}
+                                      type="button"
+                                      disabled={isAdded}
+                                      onClick={() => handleAddSuggestedSpec(spec)}
+                                      className={`p-2.5 rounded-lg text-left flex flex-col justify-between transition-colors ${
+                                        isAdded
+                                          ? 'bg-emerald-500/10 dark:bg-emerald-500/15 opacity-80 cursor-default'
+                                          : 'bg-white/90 dark:bg-slate-900/70 hover:bg-blue-500/10 dark:hover:bg-blue-500/15 cursor-pointer'
+                                      }`}
+                                    >
+                                      <div className="flex items-center justify-between gap-2 w-full">
+                                        <span
+                                          className={`text-[11px] font-mono font-semibold ${
+                                            isAdded
+                                              ? 'text-emerald-700 dark:text-emerald-300'
+                                              : 'text-blue-600 dark:text-blue-400'
+                                          }`}
+                                        >
+                                          {isAdded ? `✓ ${spec.label}` : `+ ${spec.label}`}
+                                        </span>
+                                        {isAdded && (
+                                          <span className="font-mono text-[10px] text-emerald-700 dark:text-emerald-300">
+                                            Added
+                                          </span>
+                                        )}
+                                      </div>
+                                      <span className="text-xs font-medium text-slate-700 dark:text-slate-200 mt-1">
+                                        {spec.value}
+                                      </span>
+                                      {spec.hint && (
+                                        <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400 mt-1">
+                                          {spec.hint}
+                                        </span>
+                                      )}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* Exact Materials & Manufacturing Methods */}
