@@ -18,6 +18,8 @@ interface ResumeModalProps {
   onClose: () => void;
 }
 
+const RESUME_PDF_URL = './Jaden_Fann_Resume.pdf?v=20261219';
+
 export const ResumeModal: React.FC<ResumeModalProps> = ({ isOpen, onClose }) => {
   const dialogRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
@@ -146,7 +148,7 @@ export const ResumeModal: React.FC<ResumeModalProps> = ({ isOpen, onClose }) => 
               {/* Action Buttons */}
               <div className="flex items-center gap-2 shrink-0">
                 <a
-                  href="./Jaden_Fann_Resume.pdf"
+                  href={RESUME_PDF_URL}
                   download="Jaden_Fann_Resume.pdf"
                   className="btn-ripple inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-mono font-medium bg-slate-200 text-slate-800 dark:bg-slate-800 dark:text-slate-200 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
                 >
@@ -154,7 +156,7 @@ export const ResumeModal: React.FC<ResumeModalProps> = ({ isOpen, onClose }) => 
                   <Download size={12} />
                 </a>
                 <a
-                  href="./Jaden_Fann_Resume.pdf"
+                  href={RESUME_PDF_URL}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="btn-ripple inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-mono font-medium bg-slate-200 text-slate-800 dark:bg-slate-800 dark:text-slate-200 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
@@ -187,7 +189,7 @@ export const ResumeModal: React.FC<ResumeModalProps> = ({ isOpen, onClose }) => 
             {viewMode === 'pdf' ? (
               <div className="flex-1 w-full h-full bg-slate-100 dark:bg-slate-900">
                 <iframe
-                  src="./Jaden_Fann_Resume.pdf#view=Fit&toolbar=0&navpanes=0&scrollbar=0"
+                  src={`${RESUME_PDF_URL}#view=Fit&toolbar=0&navpanes=0&scrollbar=0`}
                   title="Jaden Fann Resume"
                   style={{ border: 0 }}
                   className="w-full h-full"
