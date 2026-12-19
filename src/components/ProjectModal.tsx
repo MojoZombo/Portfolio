@@ -265,21 +265,26 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({ project, onClose }) 
                 )}
 
                 {/* Tag Bar */}
-                <div className="flex flex-wrap items-center gap-1.5 pb-2">
-                  {project.tags.map((tag) => (
-                    <span
-                      key={tag}
-                      className="px-2.5 py-0.5 text-xs rounded font-mono bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-200"
-                    >
-                      {tag}
-                    </span>
-                  ))}
-                </div>
+                {!project.hiddenSections?.tags && project.tags.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 pb-2">
+                    {project.tags.map((tag) => (
+                      <span
+                        key={tag}
+                        className="px-2.5 py-0.5 text-xs rounded font-mono bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-200"
+                      >
+                        {tag}
+                      </span>
+                    ))}
+                  </div>
+                )}
 
                 {/* Structured Verbatim Sections */}
                 {project.structuredSections && project.structuredSections.length > 0 ? (
+                  project.structuredSections.some((s) => !s.hidden) && (
                   <div className="space-y-8">
-                    {project.structuredSections.map((section, sIdx) => {
+                    {project.structuredSections
+                      .filter((section) => !section.hidden)
+                      .map((section, sIdx) => {
                       const isVideosOnly = section.media && section.media.every((m) => m.type === 'youtube');
 
                       return (
@@ -544,6 +549,7 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({ project, onClose }) 
                       );
                     })}
                   </div>
+                  )
                 ) : (
                   <div className="space-y-3">
                     <div className="space-y-2.5 text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
@@ -555,7 +561,7 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({ project, onClose }) 
                 )}
 
                 {/* Technical Specifications Grid */}
-                {project.specs && project.specs.length > 0 && (
+                {!project.hiddenSections?.specs && project.specs && project.specs.length > 0 && (
                   <div className="space-y-3 pt-2">
                     <h3 className="text-xs font-mono font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                       Technical Specifications
@@ -576,7 +582,7 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({ project, onClose }) 
                 )}
 
                 {/* Materials & Manufacturing */}
-                {project.materialsAndManufacturing && project.materialsAndManufacturing.length > 0 && (
+                {!project.hiddenSections?.materialsAndManufacturing && project.materialsAndManufacturing && project.materialsAndManufacturing.length > 0 && (
                   <div className="space-y-3 pt-2">
                     <h3 className="text-xs font-mono font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                       Materials &amp; Manufacturing Methods
@@ -593,7 +599,7 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({ project, onClose }) 
                 )}
 
                 {/* Key Engineering Challenges Solved */}
-                {project.keyChallenges && project.keyChallenges.length > 0 && (
+                {!project.hiddenSections?.keyChallenges && project.keyChallenges && project.keyChallenges.length > 0 && (
                   <div className="space-y-3 pt-2">
                     <h3 className="text-xs font-mono font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                       Engineering Challenges &amp; Solutions

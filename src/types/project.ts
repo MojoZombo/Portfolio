@@ -26,6 +26,14 @@ export interface StructuredSection {
   images?: MediaItem[];
   carouselImages?: MediaItem[];
   media?: MediaItem[];
+  hidden?: boolean;
+}
+
+export interface HiddenProjectSections {
+  tags?: boolean;
+  specs?: boolean;
+  materialsAndManufacturing?: boolean;
+  keyChallenges?: boolean;
 }
 
 export interface AnimationTranslation {
@@ -58,6 +66,7 @@ export interface Project {
   specs?: ProjectSpec[];
   materialsAndManufacturing?: string[];
   keyChallenges?: string[];
+  hiddenSections?: HiddenProjectSections;
   showspaceUrl?: string;
   modelType:
     | 'tesla-actuator'

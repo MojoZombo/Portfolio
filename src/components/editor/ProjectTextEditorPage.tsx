@@ -1,12 +1,20 @@
 import React, { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
 import { projectsData as initialProjectsData } from '../../data/projectsData';
-import { Project, MediaItem, StructuredSection, SubSection, ProjectSpec } from '../../types/project';
+import {
+  Project,
+  MediaItem,
+  StructuredSection,
+  SubSection,
+  ProjectSpec,
+  HiddenProjectSections,
+} from '../../types/project';
 import { useTheme } from '../../context/ThemeContext';
 import { POSTER_VERSION } from '../../canvas/ModelPreloadManager';
 import { BackgroundGrid } from '../BackgroundGrid';
 import { CompanyLogo } from '../CompanyLogo';
 import { ModelViewer } from '../../canvas/ModelViewer';
 import { serializeProjectsData } from './serializeProjectsData';
+import { usePointerReorder, ReorderAxis } from './usePointerReorder';
 import {
   PROJECT_SUGGESTIONS,
   RESUME_AND_ROLE_TAG_GROUPS,
@@ -35,6 +43,9 @@ import {
   Box,
   SlidersHorizontal,
   Sparkles,
+  Eye,
+  EyeOff,
+  GripVertical,
 } from 'lucide-react';
 
 function cloneProjects(list: Project[]): Project[] {
@@ -47,6 +58,23 @@ function moveItem<T>(arr: T[], from: number, to: number): T[] {
   const [item] = copy.splice(from, 1);
   copy.splice(to, 0, item);
   return copy;
+}
+
+function getHiddenSectionCount(project: Project): number {
+  let count = 0;
+  const hs = project.hiddenSections;
+  if (hs) {
+    if (hs.tags) count += 1;
+    if (hs.specs) count += 1;
+    if (hs.materialsAndManufacturing) count += 1;
+    if (hs.keyChallenges) count += 1;
+  }
+  if (project.structuredSections) {
+    for (const sec of project.structuredSections) {
+      if (sec.hidden) count += 1;
+    }
+  }
+  return count;
 }
 
 interface AutoTextareaProps extends React.TextareaHTMLAttributes<HTMLTextAreaElement> {
@@ -127,6 +155,7 @@ export const ProjectTextEditorPage: React.FC<{ onExit: () => void }> = ({ onExit
     text: string;
   } | null>(null);
   const [copiedTs, setCopiedTs] = useState(false);
+  const reorder = usePointerReorder();
 
   useEffect(() => {
     window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
@@ -197,6 +226,49 @@ export const ProjectTextEditorPage: React.FC<{ onExit: () => void }> = ({ onExit
       });
     },
     [updateActiveProject]
+  );
+
+  const toggleProjectSectionHidden = useCallback(
+    (key: keyof HiddenProjectSections, label: string) => {
+      updateActiveProject((p) => {
+        const next: HiddenProjectSections = { ...(p.hiddenSections || {}) };
+        const willHide = !next[key];
+        if (willHide) {
+          next[key] = true;
+        } else {
+          delete next[key];
+        }
+        reorder.announce(
+          willHide ? `Hidden ${label} from public site` : `Showing ${label} on public site`
+        );
+        return {
+          ...p,
+          hiddenSections: Object.keys(next).length > 0 ? next : undefined,
+        };
+      });
+    },
+    [updateActiveProject, reorder]
+  );
+
+  const toggleStructuredSectionHidden = useCallback(
+    (sIdx: number, heading: string) => {
+      updateActiveProject((p) => {
+        const list = [...(p.structuredSections || [])];
+        const target = list[sIdx];
+        if (!target) return p;
+        const willHide = !target.hidden;
+        list[sIdx] = willHide
+          ? { ...target, hidden: true }
+          : { ...target, hidden: undefined };
+        reorder.announce(
+          willHide
+            ? `Hidden section "${heading}" from public site`
+            : `Showing section "${heading}" on public site`
+        );
+        return { ...p, structuredSections: list };
+      });
+    },
+    [updateActiveProject, reorder]
   );
 
   const dirtyById = useMemo(() => {
@@ -414,15 +486,136 @@ export const ProjectTextEditorPage: React.FC<{ onExit: () => void }> = ({ onExit
     );
   };
 
+  const renderVisibilityButton = (
+    isHidden: boolean,
+    onToggle: () => void,
+    sectionName: string
+  ) => (
+    <button
+      type="button"
+      aria-pressed={isHidden}
+      onClick={onToggle}
+      className={`px-2 py-1 rounded text-[11px] font-mono cursor-pointer inline-flex items-center gap-1 transition-colors shrink-0 ${
+        isHidden
+          ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300 hover:bg-amber-500/30 font-semibold'
+          : 'bg-slate-100 dark:bg-slate-800 hover:bg-amber-500/20 hover:text-amber-700 dark:hover:text-amber-300 text-slate-500 dark:text-slate-300'
+      }`}
+      title={
+        isHidden
+          ? `Show ${sectionName} on public site`
+          : `Hide ${sectionName} from public site`
+      }
+      aria-label={
+        isHidden
+          ? `Show ${sectionName} on public site`
+          : `Hide ${sectionName} from public site`
+      }
+    >
+      {isHidden ? <EyeOff size={12} /> : <Eye size={12} />}
+      <span>{isHidden ? 'Hidden' : 'Hide'}</span>
+    </button>
+  );
+
+  const renderHiddenBadge = () => (
+    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/20 text-amber-700 dark:text-amber-300 font-mono text-[10px] font-semibold shrink-0">
+      <EyeOff size={10} />
+      <span>Hidden on public site</span>
+    </span>
+  );
+
+  const renderDropIndicator = (
+    axis: ReorderAxis,
+    dropPosition: 'before' | 'after' | null
+  ) => {
+    if (!dropPosition) return null;
+    if (axis === 'vertical') {
+      return (
+        <span
+          aria-hidden="true"
+          className={`pointer-events-none absolute left-1 right-1 h-[3px] rounded-full bg-blue-500 z-20 ${
+            dropPosition === 'before' ? '-top-1.5' : '-bottom-1.5'
+          }`}
+        />
+      );
+    }
+    return (
+      <span
+        aria-hidden="true"
+        className={`pointer-events-none absolute top-1 bottom-1 w-[3px] rounded-full bg-blue-500 z-20 ${
+          dropPosition === 'before' ? '-left-1.5' : '-right-1.5'
+        }`}
+      />
+    );
+  };
+
+  const renderStepButtons = (
+    axis: ReorderAxis,
+    index: number,
+    count: number,
+    itemLabel: string,
+    onMove: (from: number, to: number) => void,
+    options?: { compact?: boolean; bgClass?: string }
+  ) => {
+    const compact = options?.compact;
+    const bgClass = options?.bgClass || 'bg-slate-100 dark:bg-slate-800';
+    const padClass = compact ? 'p-0.5' : 'p-1';
+    const iconSize = compact ? 10 : 11;
+    const PrevIcon = axis === 'vertical' ? ArrowUp : ChevronLeft;
+    const NextIcon = axis === 'vertical' ? ArrowDown : ChevronRight;
+    const prevWord = axis === 'vertical' ? 'up' : 'earlier';
+    const nextWord = axis === 'vertical' ? 'down' : 'later';
+
+    return (
+      <>
+        <button
+          type="button"
+          disabled={index === 0}
+          onClick={() => {
+            onMove(index, index - 1);
+            reorder.announce(`Moved ${itemLabel} to position ${index} of ${count}`);
+          }}
+          className={`${padClass} rounded ${bgClass} hover:bg-blue-600 hover:text-white text-slate-400 dark:text-slate-300 disabled:opacity-25 cursor-pointer disabled:cursor-not-allowed transition-colors shrink-0`}
+          title={`Move ${itemLabel} ${prevWord}`}
+          aria-label={`Move ${itemLabel} ${prevWord}`}
+        >
+          <PrevIcon size={iconSize} />
+        </button>
+        <button
+          type="button"
+          disabled={index >= count - 1}
+          onClick={() => {
+            onMove(index, index + 1);
+            reorder.announce(`Moved ${itemLabel} to position ${index + 2} of ${count}`);
+          }}
+          className={`${padClass} rounded ${bgClass} hover:bg-blue-600 hover:text-white text-slate-400 dark:text-slate-300 disabled:opacity-25 cursor-pointer disabled:cursor-not-allowed transition-colors shrink-0`}
+          title={`Move ${itemLabel} ${nextWord}`}
+          aria-label={`Move ${itemLabel} ${nextWord}`}
+        >
+          <NextIcon size={iconSize} />
+        </button>
+      </>
+    );
+  };
+
   if (!activeProject) return null;
   const isCurrentDirty = Boolean(dirtyById[activeProject.id]);
   const isCurrentReviewed = Boolean(reviewedIds[activeProject.id]);
   const posterUrl = `./posters/${activeProject.modelType}-shaded-${
     isDark ? 'dark' : 'light'
   }.png?v=${POSTER_VERSION}`;
+  const isTagsHidden = Boolean(activeProject.hiddenSections?.tags);
+  const isSpecsHidden = Boolean(activeProject.hiddenSections?.specs);
+  const isMaterialsHidden = Boolean(
+    activeProject.hiddenSections?.materialsAndManufacturing
+  );
+  const isChallengesHidden = Boolean(activeProject.hiddenSections?.keyChallenges);
 
   return (
     <div className="relative min-h-screen flex flex-col font-sans text-slate-900 dark:text-slate-100 selection:bg-blue-500 selection:text-white">
+      <style>{'.editor-dragging, .editor-dragging * { cursor: grabbing !important; user-select: none !important; -webkit-user-select: none !important; }'}</style>
+      <p role="status" className="sr-only">
+        {reorder.announcement}
+      </p>
       {/* Real Portfolio CAD Drafting Grid Background */}
       <BackgroundGrid />
 
@@ -600,6 +793,7 @@ export const ProjectTextEditorPage: React.FC<{ onExit: () => void }> = ({ onExit
               const isSelected = index === activeIndex;
               const isDirty = dirtyById[project.id];
               const isReviewed = reviewedIds[project.id];
+              const hiddenCount = getHiddenSectionCount(project);
 
               return (
                 <button
@@ -633,6 +827,19 @@ export const ProjectTextEditorPage: React.FC<{ onExit: () => void }> = ({ onExit
                   </div>
 
                   <div className="flex items-center gap-1.5 shrink-0 pt-0.5">
+                    {hiddenCount > 0 && (
+                      <span
+                        className={`inline-flex items-center gap-0.5 px-1 py-0.5 rounded font-mono text-[9px] font-semibold ${
+                          isSelected
+                            ? 'bg-amber-400/30 text-amber-100'
+                            : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                        }`}
+                        title={`${hiddenCount} hidden section${hiddenCount === 1 ? '' : 's'}`}
+                      >
+                        <EyeOff size={10} />
+                        <span>{hiddenCount}</span>
+                      </span>
+                    )}
                     {isDirty && (
                       <span
                         className={`w-2 h-2 rounded-full ${
@@ -935,77 +1142,160 @@ export const ProjectTextEditorPage: React.FC<{ onExit: () => void }> = ({ onExit
                   )}
                 </div>
 
-                {/* Exact Tag Bar (inline editable chips!) */}
-                <div className="flex flex-wrap items-center gap-1.5 pb-2">
-                  {activeProject.tags.map((tag, tIdx) => (
-                    <span
-                      key={tIdx}
-                      className="inline-flex items-center gap-1 px-2.5 py-0.5 text-xs rounded font-mono bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-200"
-                    >
+                {/* Exact Tag Bar (reorderable + hideable inline chips!) */}
+                <div
+                  className={`space-y-2.5 transition-colors ${
+                    isTagsHidden
+                      ? 'rounded-xl bg-amber-500/[0.06] dark:bg-amber-400/[0.05] p-3 -mx-3'
+                      : ''
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-xs font-mono font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                        Tags
+                      </h3>
+                      {isTagsHidden && renderHiddenBadge()}
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {showSuggestions && (
+                        <button
+                          type="button"
+                          onClick={() => setShowTagSuggestions((v) => !v)}
+                          className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded font-mono cursor-pointer transition-colors ${
+                            showTagSuggestions
+                              ? 'bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                              : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-blue-600 hover:text-white'
+                          }`}
+                        >
+                          <Sparkles size={11} />
+                          <span>{showTagSuggestions ? 'Hide Suggestions' : 'Suggest Tags'}</span>
+                        </button>
+                      )}
+                      {renderVisibilityButton(
+                        isTagsHidden,
+                        () => toggleProjectSectionHidden('tags', 'Tags'),
+                        'Tags'
+                      )}
+                    </div>
+                  </div>
+
+                  <div
+                    className={`flex flex-wrap items-center gap-1.5 pb-1 transition-opacity ${
+                      isTagsHidden ? 'opacity-55 hover:opacity-85' : ''
+                    }`}
+                  >
+                    {activeProject.tags.map((tag, tIdx) => {
+                      const drag = reorder.getItemDragState('tags', tIdx);
+                      const handleReorderTag = (from: number, to: number) =>
+                        updateActiveProject((p) => ({
+                          ...p,
+                          tags: moveItem(p.tags, from, to),
+                        }));
+                      return (
+                        <span
+                          key={tIdx}
+                          ref={reorder.registerItem('tags', tIdx)}
+                          style={drag.dragStyle}
+                          className={`group/tag relative inline-flex items-center gap-0.5 pl-1 pr-1.5 py-0.5 text-xs rounded font-mono ${
+                            drag.isDragging
+                              ? 'bg-blue-600 text-white'
+                              : 'bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+                          }`}
+                        >
+                          {renderDropIndicator('grid', drag.dropPosition)}
+                          <button
+                            type="button"
+                            {...reorder.getHandleProps({
+                              groupKey: 'tags',
+                              index: tIdx,
+                              count: activeProject.tags.length,
+                              axis: 'grid',
+                              itemLabel: `tag "${tag}"`,
+                              onReorder: handleReorderTag,
+                            })}
+                            className={`touch-none select-none cursor-grab p-0.5 rounded transition-opacity shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                              drag.isDragging
+                                ? 'text-blue-100 opacity-100'
+                                : 'text-slate-400 hover:text-slate-700 dark:hover:text-slate-100 opacity-50 group-hover/tag:opacity-100'
+                            }`}
+                            style={{ WebkitUserSelect: 'none' }}
+                            title="Drag to reorder tag (or press Left/Right arrow keys)"
+                            aria-label={`Reorder tag "${tag}"`}
+                          >
+                            <GripVertical size={11} />
+                          </button>
+                          <input
+                            type="text"
+                            value={tag}
+                            onChange={(e) => {
+                              const next = [...activeProject.tags];
+                              next[tIdx] = e.target.value;
+                              updateActiveProject((p) => ({ ...p, tags: next }));
+                            }}
+                            className="bg-transparent text-xs font-mono text-inherit focus:outline-none"
+                            style={{ width: `${Math.max(4, tag.length + 1)}ch` }}
+                          />
+                          <span className="inline-flex items-center gap-0.5 opacity-0 group-hover/tag:opacity-100 focus-within:opacity-100 transition-opacity">
+                            {renderStepButtons(
+                              'grid',
+                              tIdx,
+                              activeProject.tags.length,
+                              `tag "${tag}"`,
+                              handleReorderTag,
+                              {
+                                compact: true,
+                                bgClass: drag.isDragging
+                                  ? 'bg-blue-500/40'
+                                  : 'bg-white/70 dark:bg-slate-900/60',
+                              }
+                            )}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateActiveProject((p) => ({
+                                ...p,
+                                tags: p.tags.filter((_, i) => i !== tIdx),
+                              }))
+                            }
+                            className={`cursor-pointer leading-none px-0.5 ${
+                              drag.isDragging
+                                ? 'text-blue-100 hover:text-white'
+                                : 'text-slate-400 hover:text-rose-500'
+                            }`}
+                            aria-label={`Remove tag ${tag}`}
+                          >
+                            ×
+                          </button>
+                        </span>
+                      );
+                    })}
+                    <div className="inline-flex items-center gap-1 rounded bg-slate-100 dark:bg-slate-800/50 px-2 py-0.5">
                       <input
                         type="text"
-                        value={tag}
-                        onChange={(e) => {
-                          const next = [...activeProject.tags];
-                          next[tIdx] = e.target.value;
-                          updateActiveProject((p) => ({ ...p, tags: next }));
+                        value={newTagInput}
+                        onChange={(e) => setNewTagInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleAddTag();
+                          }
                         }}
-                        className="bg-transparent text-xs font-mono text-inherit focus:outline-none"
-                        style={{ width: `${Math.max(4, tag.length + 1)}ch` }}
+                        placeholder="+ add tag"
+                        className="bg-transparent text-xs font-mono text-slate-700 dark:text-slate-200 placeholder:text-slate-400 w-24 focus:outline-none"
                       />
-                      <button
-                        type="button"
-                        onClick={() =>
-                          updateActiveProject((p) => ({
-                            ...p,
-                            tags: p.tags.filter((_, i) => i !== tIdx),
-                          }))
-                        }
-                        className="text-slate-400 hover:text-rose-500 cursor-pointer leading-none"
-                        aria-label={`Remove tag ${tag}`}
-                      >
-                        ×
-                      </button>
-                    </span>
-                  ))}
-                  <div className="inline-flex items-center gap-1 rounded bg-slate-100 dark:bg-slate-800/50 px-2 py-0.5">
-                    <input
-                      type="text"
-                      value={newTagInput}
-                      onChange={(e) => setNewTagInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          handleAddTag();
-                        }
-                      }}
-                      placeholder="+ add tag"
-                      className="bg-transparent text-xs font-mono text-slate-700 dark:text-slate-200 placeholder:text-slate-400 w-24 focus:outline-none"
-                    />
-                    {newTagInput.trim() && (
-                      <button
-                        type="button"
-                        onClick={handleAddTag}
-                        className="text-blue-600 dark:text-blue-400 text-xs font-mono font-semibold cursor-pointer"
-                      >
-                        Add
-                      </button>
-                    )}
+                      {newTagInput.trim() && (
+                        <button
+                          type="button"
+                          onClick={handleAddTag}
+                          className="text-blue-600 dark:text-blue-400 text-xs font-mono font-semibold cursor-pointer"
+                        >
+                          Add
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  {showSuggestions && (
-                    <button
-                      type="button"
-                      onClick={() => setShowTagSuggestions((v) => !v)}
-                      className={`inline-flex items-center gap-1 px-2 py-0.5 text-xs rounded font-mono cursor-pointer transition-colors ${
-                        showTagSuggestions
-                          ? 'bg-blue-500/15 text-blue-700 dark:text-blue-300'
-                          : 'bg-slate-100 dark:bg-slate-800/50 text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-                      }`}
-                    >
-                      <Sparkles size={11} />
-                      <span>{showTagSuggestions ? 'Hide Suggestions' : 'Suggest Tags'}</span>
-                    </button>
-                  )}
                 </div>
 
                 {/* Inline Tag Suggestions Tray */}
@@ -1094,61 +1384,78 @@ export const ProjectTextEditorPage: React.FC<{ onExit: () => void }> = ({ onExit
 
                       const isVideosOnly =
                         section.media && section.media.every((m) => m.type === 'youtube');
+                      const isSectionHidden = Boolean(section.hidden);
+                      const sectionCount = activeProject.structuredSections?.length || 1;
+                      const sectionDrag = reorder.getItemDragState('sections', sIdx);
+                      const handleReorderSection = (from: number, to: number) =>
+                        updateActiveProject((p) => ({
+                          ...p,
+                          structuredSections: moveItem(p.structuredSections || [], from, to),
+                        }));
 
                       return (
-                        <div key={sIdx} className="group/section space-y-4 pb-6">
-                          {/* Section Heading + Subtle Inline Controls */}
-                          <div className="flex items-start justify-between gap-2">
-                            <input
-                              type="text"
-                              value={section.heading}
-                              onChange={(e) =>
-                                updateSection((sec) => ({ ...sec, heading: e.target.value }))
-                              }
-                              className={`${INLINE_INPUT_BASE} flex-1 text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100`}
-                            />
-                            <div className="flex items-center gap-1 opacity-40 group-hover/section:opacity-100 focus-within:opacity-100 transition-opacity shrink-0">
+                        <div
+                          key={sIdx}
+                          ref={reorder.registerItem('sections', sIdx)}
+                          style={sectionDrag.dragStyle}
+                          className={`group/section relative space-y-4 transition-colors ${
+                            isSectionHidden
+                              ? 'rounded-xl bg-amber-500/[0.06] dark:bg-amber-400/[0.05] p-3 -mx-3'
+                              : 'pb-6'
+                          }`}
+                        >
+                          {renderDropIndicator('vertical', sectionDrag.dropPosition)}
+                          {/* Section Heading + Visibility & Reorder Controls */}
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 flex-1 min-w-[200px]">
                               <button
                                 type="button"
-                                disabled={sIdx === 0}
-                                onClick={() =>
-                                  updateActiveProject((p) => ({
-                                    ...p,
-                                    structuredSections: moveItem(
-                                      p.structuredSections || [],
-                                      sIdx,
-                                      sIdx - 1
-                                    ),
-                                  }))
-                                }
-                                className="p-1.5 rounded bg-slate-100 dark:bg-slate-800 hover:bg-blue-600 hover:text-white text-slate-500 dark:text-slate-300 disabled:opacity-30 cursor-pointer"
-                                title="Move section up"
-                                aria-label="Move section up"
+                                {...reorder.getHandleProps({
+                                  groupKey: 'sections',
+                                  index: sIdx,
+                                  count: sectionCount,
+                                  axis: 'vertical',
+                                  itemLabel: `section "${section.heading}"`,
+                                  onReorder: handleReorderSection,
+                                })}
+                                className="touch-none select-none cursor-grab p-1 rounded bg-slate-100/80 dark:bg-slate-800/70 text-slate-400 hover:text-slate-700 dark:hover:text-slate-100 opacity-50 group-hover/section:opacity-100 focus:opacity-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 shrink-0"
+                                style={{ WebkitUserSelect: 'none' }}
+                                title="Drag to reorder section (or press Up/Down arrow keys)"
+                                aria-label={`Reorder section "${section.heading}"`}
                               >
-                                <ArrowUp size={12} />
+                                <GripVertical size={13} />
                               </button>
-                              <button
-                                type="button"
-                                disabled={
-                                  sIdx ===
-                                  (activeProject.structuredSections?.length || 1) - 1
+                              <input
+                                type="text"
+                                value={section.heading}
+                                onChange={(e) =>
+                                  updateSection((sec) => ({ ...sec, heading: e.target.value }))
                                 }
-                                onClick={() =>
-                                  updateActiveProject((p) => ({
-                                    ...p,
-                                    structuredSections: moveItem(
-                                      p.structuredSections || [],
-                                      sIdx,
-                                      sIdx + 1
-                                    ),
-                                  }))
-                                }
-                                className="p-1.5 rounded bg-slate-100 dark:bg-slate-800 hover:bg-blue-600 hover:text-white text-slate-500 dark:text-slate-300 disabled:opacity-30 cursor-pointer"
-                                title="Move section down"
-                                aria-label="Move section down"
-                              >
-                                <ArrowDown size={12} />
-                              </button>
+                                className={`${INLINE_INPUT_BASE} flex-1 min-w-0 text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 ${
+                                  isSectionHidden ? 'opacity-65' : ''
+                                }`}
+                              />
+                              {isSectionHidden && renderHiddenBadge()}
+                            </div>
+                            <div
+                              className={`flex items-center gap-1 transition-opacity shrink-0 ${
+                                isSectionHidden
+                                  ? 'opacity-100'
+                                  : 'opacity-50 group-hover/section:opacity-100 focus-within:opacity-100'
+                              }`}
+                            >
+                              {renderVisibilityButton(
+                                isSectionHidden,
+                                () => toggleStructuredSectionHidden(sIdx, section.heading),
+                                `section "${section.heading}"`
+                              )}
+                              {renderStepButtons(
+                                'vertical',
+                                sIdx,
+                                sectionCount,
+                                `section "${section.heading}"`,
+                                handleReorderSection
+                              )}
                               <button
                                 type="button"
                                 onClick={() =>
@@ -1168,132 +1475,223 @@ export const ProjectTextEditorPage: React.FC<{ onExit: () => void }> = ({ onExit
                             </div>
                           </div>
 
+                          <div
+                            className={`space-y-4 transition-opacity ${
+                              isSectionHidden ? 'opacity-55 hover:opacity-85' : ''
+                            }`}
+                          >
                           {/* Paragraphs */}
                           {section.paragraphs && section.paragraphs.length > 0 && (
                             <div className="space-y-2.5 text-sm sm:text-base text-slate-700 dark:text-slate-300 leading-relaxed">
-                              {section.paragraphs.map((para, pIdx) => (
-                                <div key={pIdx} className="group/para flex items-start gap-2">
-                                  <AutoTextarea
-                                    value={para}
-                                    onChange={(e) => {
-                                      const next = [...(section.paragraphs || [])];
-                                      next[pIdx] = e.target.value;
-                                      updateSection((sec) => ({
-                                        ...sec,
-                                        paragraphs: next,
-                                      }));
-                                    }}
-                                    className="text-sm sm:text-base text-slate-700 dark:text-slate-300 leading-relaxed"
-                                  />
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      const next = (section.paragraphs || []).filter(
-                                        (_, i) => i !== pIdx
-                                      );
-                                      updateSection((sec) => ({
-                                        ...sec,
-                                        paragraphs: next.length > 0 ? next : undefined,
-                                      }));
-                                    }}
-                                    className="opacity-0 group-hover/para:opacity-100 focus:opacity-100 p-1 rounded bg-slate-100 dark:bg-slate-800 hover:bg-rose-600 hover:text-white text-slate-400 cursor-pointer shrink-0 transition-opacity"
-                                    title="Remove paragraph"
-                                    aria-label="Remove paragraph"
+                              {section.paragraphs.map((para, pIdx) => {
+                                const pGroup = `section-${sIdx}-paragraphs`;
+                                const pCount = section.paragraphs?.length || 1;
+                                const pDrag = reorder.getItemDragState(pGroup, pIdx);
+                                const handleReorderPara = (from: number, to: number) =>
+                                  updateSection((sec) => ({
+                                    ...sec,
+                                    paragraphs: moveItem(sec.paragraphs || [], from, to),
+                                  }));
+
+                                return (
+                                  <div
+                                    key={pIdx}
+                                    ref={reorder.registerItem(pGroup, pIdx)}
+                                    style={pDrag.dragStyle}
+                                    className="group/para relative flex items-start gap-1.5"
                                   >
-                                    <Trash2 size={11} />
-                                  </button>
-                                </div>
-                              ))}
+                                    {renderDropIndicator('vertical', pDrag.dropPosition)}
+                                    <button
+                                      type="button"
+                                      {...reorder.getHandleProps({
+                                        groupKey: pGroup,
+                                        index: pIdx,
+                                        count: pCount,
+                                        axis: 'vertical',
+                                        itemLabel: `paragraph ${pIdx + 1}`,
+                                        onReorder: handleReorderPara,
+                                      })}
+                                      className="touch-none select-none cursor-grab p-1 mt-0.5 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-100 opacity-0 group-hover/para:opacity-100 focus:opacity-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 shrink-0"
+                                      style={{ WebkitUserSelect: 'none' }}
+                                      title="Drag to reorder paragraph"
+                                      aria-label={`Reorder paragraph ${pIdx + 1}`}
+                                    >
+                                      <GripVertical size={12} />
+                                    </button>
+                                    <AutoTextarea
+                                      value={para}
+                                      onChange={(e) => {
+                                        const next = [...(section.paragraphs || [])];
+                                        next[pIdx] = e.target.value;
+                                        updateSection((sec) => ({
+                                          ...sec,
+                                          paragraphs: next,
+                                        }));
+                                      }}
+                                      className="text-sm sm:text-base text-slate-700 dark:text-slate-300 leading-relaxed flex-1 min-w-0"
+                                    />
+                                    <div className="opacity-0 group-hover/para:opacity-100 focus-within:opacity-100 flex items-center gap-0.5 shrink-0 transition-opacity pt-0.5">
+                                      {renderStepButtons(
+                                        'vertical',
+                                        pIdx,
+                                        pCount,
+                                        `paragraph ${pIdx + 1}`,
+                                        handleReorderPara
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          const next = (section.paragraphs || []).filter(
+                                            (_, i) => i !== pIdx
+                                          );
+                                          updateSection((sec) => ({
+                                            ...sec,
+                                            paragraphs: next.length > 0 ? next : undefined,
+                                          }));
+                                        }}
+                                        className="p-1 rounded bg-slate-100 dark:bg-slate-800 hover:bg-rose-600 hover:text-white text-slate-400 cursor-pointer shrink-0"
+                                        title="Remove paragraph"
+                                        aria-label="Remove paragraph"
+                                      >
+                                        <Trash2 size={11} />
+                                      </button>
+                                    </div>
+                                  </div>
+                                );
+                              })}
                             </div>
                           )}
 
                           {/* Sub-sections (exact 2-column ProjectModal grid!) */}
                           {section.subSections && section.subSections.length > 0 && (
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-4 pt-1">
-                              {section.subSections.map((sub: SubSection, subIdx) => (
-                                <div key={subIdx} className="group/sub space-y-1">
-                                  <div className="flex items-center gap-1.5">
-                                    <input
-                                      type="text"
-                                      value={sub.title}
-                                      onChange={(e) => {
-                                        const next = [...(section.subSections || [])];
-                                        next[subIdx] = {
-                                          ...next[subIdx],
-                                          title: e.target.value,
-                                        };
-                                        updateSection((sec) => ({
-                                          ...sec,
-                                          subSections: next,
-                                        }));
-                                      }}
-                                      placeholder="Sub-section title"
-                                      className={`${INLINE_INPUT_BASE} flex-1 text-sm font-semibold text-slate-900 dark:text-slate-100 font-mono`}
-                                    />
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        const next = (section.subSections || []).filter(
-                                          (_, i) => i !== subIdx
-                                        );
-                                        updateSection((sec) => ({
-                                          ...sec,
-                                          subSections:
-                                            next.length > 0 ? next : undefined,
-                                        }));
-                                      }}
-                                      className="opacity-0 group-hover/sub:opacity-100 focus:opacity-100 p-1 rounded bg-slate-100 dark:bg-slate-800 hover:bg-rose-600 hover:text-white text-slate-400 cursor-pointer shrink-0 transition-opacity"
-                                      title="Delete sub-section"
-                                      aria-label="Delete sub-section"
-                                    >
-                                      <Trash2 size={11} />
-                                    </button>
-                                  </div>
-                                  <AutoTextarea
-                                    value={sub.content}
-                                    onChange={(e) => {
-                                      const next = [...(section.subSections || [])];
-                                      next[subIdx] = {
-                                        ...next[subIdx],
-                                        content: e.target.value,
-                                      };
-                                      updateSection((sec) => ({
-                                        ...sec,
-                                        subSections: next,
-                                      }));
-                                    }}
-                                    placeholder="Sub-section content"
-                                    className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed"
-                                  />
-                                  {sub.image && (
-                                    <div className="pt-1 space-y-1">
-                                      <img
-                                        src={sub.image}
-                                        alt={sub.imageCaption || sub.title}
-                                        className="max-h-40 w-auto rounded-lg object-contain bg-slate-100 dark:bg-slate-800/60"
-                                        loading="lazy"
-                                      />
+                              {section.subSections.map((sub: SubSection, subIdx) => {
+                                const subGroup = `section-${sIdx}-subsections`;
+                                const subCount = section.subSections?.length || 1;
+                                const subDrag = reorder.getItemDragState(subGroup, subIdx);
+                                const handleReorderSub = (from: number, to: number) =>
+                                  updateSection((sec) => ({
+                                    ...sec,
+                                    subSections: moveItem(sec.subSections || [], from, to),
+                                  }));
+
+                                return (
+                                  <div
+                                    key={subIdx}
+                                    ref={reorder.registerItem(subGroup, subIdx)}
+                                    style={subDrag.dragStyle}
+                                    className="group/sub relative space-y-1"
+                                  >
+                                    {renderDropIndicator('grid', subDrag.dropPosition)}
+                                    <div className="flex items-center gap-1">
+                                      <button
+                                        type="button"
+                                        {...reorder.getHandleProps({
+                                          groupKey: subGroup,
+                                          index: subIdx,
+                                          count: subCount,
+                                          axis: 'grid',
+                                          itemLabel: `sub-section "${sub.title}"`,
+                                          onReorder: handleReorderSub,
+                                        })}
+                                        className="touch-none select-none cursor-grab p-1 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-100 opacity-0 group-hover/sub:opacity-100 focus:opacity-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 shrink-0"
+                                        style={{ WebkitUserSelect: 'none' }}
+                                        title="Drag to reorder sub-section"
+                                        aria-label={`Reorder sub-section "${sub.title}"`}
+                                      >
+                                        <GripVertical size={12} />
+                                      </button>
                                       <input
                                         type="text"
-                                        value={sub.imageCaption || ''}
+                                        value={sub.title}
                                         onChange={(e) => {
                                           const next = [...(section.subSections || [])];
                                           next[subIdx] = {
                                             ...next[subIdx],
-                                            imageCaption: e.target.value || undefined,
+                                            title: e.target.value,
                                           };
                                           updateSection((sec) => ({
                                             ...sec,
                                             subSections: next,
                                           }));
                                         }}
-                                        placeholder="Optional image caption"
-                                        className={`${INLINE_INPUT_BASE} w-full text-[11px] font-mono text-slate-500 dark:text-slate-400`}
+                                        placeholder="Sub-section title"
+                                        className={`${INLINE_INPUT_BASE} flex-1 min-w-0 text-sm font-semibold text-slate-900 dark:text-slate-100 font-mono`}
                                       />
+                                      <div className="opacity-0 group-hover/sub:opacity-100 focus-within:opacity-100 flex items-center gap-0.5 shrink-0 transition-opacity">
+                                        {renderStepButtons(
+                                          'grid',
+                                          subIdx,
+                                          subCount,
+                                          `sub-section "${sub.title}"`,
+                                          handleReorderSub
+                                        )}
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            const next = (section.subSections || []).filter(
+                                              (_, i) => i !== subIdx
+                                            );
+                                            updateSection((sec) => ({
+                                              ...sec,
+                                              subSections:
+                                                next.length > 0 ? next : undefined,
+                                            }));
+                                          }}
+                                          className="p-1 rounded bg-slate-100 dark:bg-slate-800 hover:bg-rose-600 hover:text-white text-slate-400 cursor-pointer shrink-0"
+                                          title="Delete sub-section"
+                                          aria-label="Delete sub-section"
+                                        >
+                                          <Trash2 size={11} />
+                                        </button>
+                                      </div>
                                     </div>
-                                  )}
-                                </div>
-                              ))}
+                                    <AutoTextarea
+                                      value={sub.content}
+                                      onChange={(e) => {
+                                        const next = [...(section.subSections || [])];
+                                        next[subIdx] = {
+                                          ...next[subIdx],
+                                          content: e.target.value,
+                                        };
+                                        updateSection((sec) => ({
+                                          ...sec,
+                                          subSections: next,
+                                        }));
+                                      }}
+                                      placeholder="Sub-section content"
+                                      className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed"
+                                    />
+                                    {sub.image && (
+                                      <div className="pt-1 space-y-1">
+                                        <img
+                                          src={sub.image}
+                                          alt={sub.imageCaption || sub.title}
+                                          className="max-h-40 w-auto rounded-lg object-contain bg-slate-100 dark:bg-slate-800/60"
+                                          loading="lazy"
+                                        />
+                                        <input
+                                          type="text"
+                                          value={sub.imageCaption || ''}
+                                          onChange={(e) => {
+                                            const next = [...(section.subSections || [])];
+                                            next[subIdx] = {
+                                              ...next[subIdx],
+                                              imageCaption: e.target.value || undefined,
+                                            };
+                                            updateSection((sec) => ({
+                                              ...sec,
+                                              subSections: next,
+                                            }));
+                                          }}
+                                          placeholder="Optional image caption"
+                                          className={`${INLINE_INPUT_BASE} w-full text-[11px] font-mono text-slate-500 dark:text-slate-400`}
+                                        />
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
                             </div>
                           )}
 
@@ -1401,6 +1799,7 @@ export const ProjectTextEditorPage: React.FC<{ onExit: () => void }> = ({ onExit
                               <span>Sub-section</span>
                             </button>
                           </div>
+                          </div>
                         </div>
                       );
                     })}
@@ -1425,37 +1824,79 @@ export const ProjectTextEditorPage: React.FC<{ onExit: () => void }> = ({ onExit
                 ) : (
                   <div className="space-y-3">
                     <div className="space-y-2.5 text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
-                      {activeProject.extendedDescription.map((para, idx) => (
-                        <div key={idx} className="group/ext flex items-start gap-2">
-                          <AutoTextarea
-                            value={para}
-                            onChange={(e) => {
-                              const next = [...activeProject.extendedDescription];
-                              next[idx] = e.target.value;
-                              updateActiveProject((p) => ({
-                                ...p,
-                                extendedDescription: next,
-                              }));
-                            }}
-                            className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed"
-                          />
-                          <button
-                            type="button"
-                            onClick={() =>
-                              updateActiveProject((p) => ({
-                                ...p,
-                                extendedDescription: p.extendedDescription.filter(
-                                  (_, i) => i !== idx
-                                ),
-                              }))
-                            }
-                            className="opacity-0 group-hover/ext:opacity-100 focus:opacity-100 p-1 rounded bg-slate-100 dark:bg-slate-800 hover:bg-rose-600 hover:text-white text-slate-400 cursor-pointer shrink-0 transition-opacity"
-                            aria-label="Remove paragraph"
+                      {activeProject.extendedDescription.map((para, idx) => {
+                        const extCount = activeProject.extendedDescription.length;
+                        const extDrag = reorder.getItemDragState('extendedDescription', idx);
+                        const handleReorderExt = (from: number, to: number) =>
+                          updateActiveProject((p) => ({
+                            ...p,
+                            extendedDescription: moveItem(p.extendedDescription, from, to),
+                          }));
+
+                        return (
+                          <div
+                            key={idx}
+                            ref={reorder.registerItem('extendedDescription', idx)}
+                            style={extDrag.dragStyle}
+                            className="group/ext relative flex items-start gap-1.5"
                           >
-                            <Trash2 size={11} />
-                          </button>
-                        </div>
-                      ))}
+                            {renderDropIndicator('vertical', extDrag.dropPosition)}
+                            <button
+                              type="button"
+                              {...reorder.getHandleProps({
+                                groupKey: 'extendedDescription',
+                                index: idx,
+                                count: extCount,
+                                axis: 'vertical',
+                                itemLabel: `paragraph ${idx + 1}`,
+                                onReorder: handleReorderExt,
+                              })}
+                              className="touch-none select-none cursor-grab p-1 mt-0.5 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-100 opacity-0 group-hover/ext:opacity-100 focus:opacity-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 shrink-0"
+                              style={{ WebkitUserSelect: 'none' }}
+                              title="Drag to reorder paragraph"
+                              aria-label={`Reorder paragraph ${idx + 1}`}
+                            >
+                              <GripVertical size={12} />
+                            </button>
+                            <AutoTextarea
+                              value={para}
+                              onChange={(e) => {
+                                const next = [...activeProject.extendedDescription];
+                                next[idx] = e.target.value;
+                                updateActiveProject((p) => ({
+                                  ...p,
+                                  extendedDescription: next,
+                                }));
+                              }}
+                              className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed flex-1 min-w-0"
+                            />
+                            <div className="opacity-0 group-hover/ext:opacity-100 focus-within:opacity-100 flex items-center gap-0.5 shrink-0 transition-opacity pt-0.5">
+                              {renderStepButtons(
+                                'vertical',
+                                idx,
+                                extCount,
+                                `paragraph ${idx + 1}`,
+                                handleReorderExt
+                              )}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateActiveProject((p) => ({
+                                    ...p,
+                                    extendedDescription: p.extendedDescription.filter(
+                                      (_, i) => i !== idx
+                                    ),
+                                  }))
+                                }
+                                className="p-1 rounded bg-slate-100 dark:bg-slate-800 hover:bg-rose-600 hover:text-white text-slate-400 cursor-pointer shrink-0"
+                                aria-label="Remove paragraph"
+                              >
+                                <Trash2 size={11} />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
                     <div className="flex items-center gap-2">
                       <button
@@ -1497,12 +1938,21 @@ export const ProjectTextEditorPage: React.FC<{ onExit: () => void }> = ({ onExit
                 )}
 
                 {/* Exact Technical Specifications Grid */}
-                <div className="space-y-3 pt-2">
+                <div
+                  className={`space-y-3 pt-2 transition-colors ${
+                    isSpecsHidden
+                      ? 'rounded-xl bg-amber-500/[0.06] dark:bg-amber-400/[0.05] p-3 -mx-3'
+                      : ''
+                  }`}
+                >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="text-xs font-mono font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                      Technical Specifications
-                    </h3>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-xs font-mono font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                        Technical Specifications
+                      </h3>
+                      {isSpecsHidden && renderHiddenBadge()}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
                       {showSuggestions && (
                         <button
                           type="button"
@@ -1516,6 +1966,11 @@ export const ProjectTextEditorPage: React.FC<{ onExit: () => void }> = ({ onExit
                           <Sparkles size={11} />
                           <span>{showSpecSuggestions ? 'Hide Suggestions' : 'Suggest Specs'}</span>
                         </button>
+                      )}
+                      {renderVisibilityButton(
+                        isSpecsHidden,
+                        () => toggleProjectSectionHidden('specs', 'Technical Specifications'),
+                        'Technical Specifications'
                       )}
                       <button
                         type="button"
@@ -1532,48 +1987,97 @@ export const ProjectTextEditorPage: React.FC<{ onExit: () => void }> = ({ onExit
                       </button>
                     </div>
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 py-1">
-                    {(activeProject.specs || []).map((spec: ProjectSpec, idx) => (
-                      <div
-                        key={idx}
-                        className="group/spec relative bg-slate-100/70 dark:bg-slate-800/60 p-2.5 rounded-lg flex flex-col justify-between"
-                      >
-                        <button
-                          type="button"
-                          onClick={() =>
-                            updateActiveProject((p) => ({
-                              ...p,
-                              specs: (p.specs || []).filter((_, i) => i !== idx),
-                            }))
-                          }
-                          className="opacity-0 group-hover/spec:opacity-100 focus:opacity-100 absolute top-1.5 right-1.5 p-1 rounded bg-white/80 dark:bg-slate-900/80 hover:bg-rose-600 hover:text-white text-slate-400 cursor-pointer transition-opacity"
-                          aria-label="Delete specification"
+                  <div
+                    className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 py-1 transition-opacity ${
+                      isSpecsHidden ? 'opacity-55 hover:opacity-85' : ''
+                    }`}
+                  >
+                    {(activeProject.specs || []).map((spec: ProjectSpec, idx) => {
+                      const specCount = activeProject.specs?.length || 1;
+                      const specDrag = reorder.getItemDragState('specs', idx);
+                      const handleReorderSpec = (from: number, to: number) =>
+                        updateActiveProject((p) => ({
+                          ...p,
+                          specs: moveItem(p.specs || [], from, to),
+                        }));
+
+                      return (
+                        <div
+                          key={idx}
+                          ref={reorder.registerItem('specs', idx)}
+                          style={specDrag.dragStyle}
+                          className="group/spec relative bg-slate-100/70 dark:bg-slate-800/60 p-2.5 rounded-lg flex flex-col justify-between"
                         >
-                          <Trash2 size={10} />
-                        </button>
-                        <input
-                          type="text"
-                          value={spec.label}
-                          onChange={(e) => {
-                            const next = [...(activeProject.specs || [])];
-                            next[idx] = { ...next[idx], label: e.target.value };
-                            updateActiveProject((p) => ({ ...p, specs: next }));
-                          }}
-                          placeholder="Label"
-                          className={`${INLINE_INPUT_BASE} text-[11px] font-mono text-slate-500 dark:text-slate-400 pr-5`}
-                        />
-                        <AutoTextarea
-                          value={spec.value}
-                          onChange={(e) => {
-                            const next = [...(activeProject.specs || [])];
-                            next[idx] = { ...next[idx], value: e.target.value };
-                            updateActiveProject((p) => ({ ...p, specs: next }));
-                          }}
-                          placeholder="Value"
-                          className="text-sm font-semibold text-slate-900 dark:text-slate-100 mt-0.5"
-                        />
-                      </div>
-                    ))}
+                          {renderDropIndicator('grid', specDrag.dropPosition)}
+                          <div className="flex items-center justify-between gap-1 mb-1">
+                            <button
+                              type="button"
+                              {...reorder.getHandleProps({
+                                groupKey: 'specs',
+                                index: idx,
+                                count: specCount,
+                                axis: 'grid',
+                                itemLabel: `specification "${spec.label}"`,
+                                onReorder: handleReorderSpec,
+                              })}
+                              className="touch-none select-none cursor-grab p-0.5 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-100 opacity-45 group-hover/spec:opacity-100 focus:opacity-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 shrink-0"
+                              style={{ WebkitUserSelect: 'none' }}
+                              title="Drag to reorder specification"
+                              aria-label={`Reorder specification "${spec.label}"`}
+                            >
+                              <GripVertical size={12} />
+                            </button>
+                            <div className="opacity-40 group-hover/spec:opacity-100 focus-within:opacity-100 flex items-center gap-0.5 transition-opacity">
+                              {renderStepButtons(
+                                'grid',
+                                idx,
+                                specCount,
+                                `specification "${spec.label}"`,
+                                handleReorderSpec,
+                                {
+                                  compact: true,
+                                  bgClass: 'bg-white/80 dark:bg-slate-900/70',
+                                }
+                              )}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateActiveProject((p) => ({
+                                    ...p,
+                                    specs: (p.specs || []).filter((_, i) => i !== idx),
+                                  }))
+                                }
+                                className="p-0.5 rounded bg-white/80 dark:bg-slate-900/70 hover:bg-rose-600 hover:text-white text-slate-400 cursor-pointer transition-colors"
+                                aria-label="Delete specification"
+                              >
+                                <Trash2 size={10} />
+                              </button>
+                            </div>
+                          </div>
+                          <input
+                            type="text"
+                            value={spec.label}
+                            onChange={(e) => {
+                              const next = [...(activeProject.specs || [])];
+                              next[idx] = { ...next[idx], label: e.target.value };
+                              updateActiveProject((p) => ({ ...p, specs: next }));
+                            }}
+                            placeholder="Label"
+                            className={`${INLINE_INPUT_BASE} text-[11px] font-mono text-slate-500 dark:text-slate-400`}
+                          />
+                          <AutoTextarea
+                            value={spec.value}
+                            onChange={(e) => {
+                              const next = [...(activeProject.specs || [])];
+                              next[idx] = { ...next[idx], value: e.target.value };
+                              updateActiveProject((p) => ({ ...p, specs: next }));
+                            }}
+                            placeholder="Value"
+                            className="text-sm font-semibold text-slate-900 dark:text-slate-100 mt-0.5"
+                          />
+                        </div>
+                      );
+                    })}
                   </div>
 
                   {/* Inline Specification Suggestions Tray */}
@@ -1717,123 +2221,258 @@ export const ProjectTextEditorPage: React.FC<{ onExit: () => void }> = ({ onExit
                 </div>
 
                 {/* Exact Materials & Manufacturing Methods */}
-                <div className="space-y-3 pt-2">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-xs font-mono font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                      Materials &amp; Manufacturing Methods
-                    </h3>
-                    <button
-                      type="button"
-                      onClick={() =>
+                <div
+                  className={`space-y-3 pt-2 transition-colors ${
+                    isMaterialsHidden
+                      ? 'rounded-xl bg-amber-500/[0.06] dark:bg-amber-400/[0.05] p-3 -mx-3'
+                      : ''
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-xs font-mono font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                        Materials &amp; Manufacturing Methods
+                      </h3>
+                      {isMaterialsHidden && renderHiddenBadge()}
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {renderVisibilityButton(
+                        isMaterialsHidden,
+                        () =>
+                          toggleProjectSectionHidden(
+                            'materialsAndManufacturing',
+                            'Materials & Manufacturing Methods'
+                          ),
+                        'Materials & Manufacturing Methods'
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateActiveProject((p) => ({
+                            ...p,
+                            materialsAndManufacturing: [
+                              ...(p.materialsAndManufacturing || []),
+                              '',
+                            ],
+                          }))
+                        }
+                        className="px-2 py-1 rounded bg-slate-100 dark:bg-slate-800 hover:bg-blue-600 hover:text-white text-[11px] font-mono text-slate-600 dark:text-slate-300 cursor-pointer inline-flex items-center gap-1 transition-colors"
+                      >
+                        <Plus size={11} />
+                        <span>Add Item</span>
+                      </button>
+                    </div>
+                  </div>
+                  <ul
+                    className={`grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2 text-xs font-mono text-slate-700 dark:text-slate-300 transition-opacity ${
+                      isMaterialsHidden ? 'opacity-55 hover:opacity-85' : ''
+                    }`}
+                  >
+                    {(activeProject.materialsAndManufacturing || []).map((item, idx) => {
+                      const matCount = activeProject.materialsAndManufacturing?.length || 1;
+                      const matDrag = reorder.getItemDragState('materials', idx);
+                      const handleReorderMat = (from: number, to: number) =>
                         updateActiveProject((p) => ({
                           ...p,
-                          materialsAndManufacturing: [
-                            ...(p.materialsAndManufacturing || []),
-                            '',
-                          ],
-                        }))
-                      }
-                      className="px-2 py-1 rounded bg-slate-100 dark:bg-slate-800 hover:bg-blue-600 hover:text-white text-[11px] font-mono text-slate-600 dark:text-slate-300 cursor-pointer inline-flex items-center gap-1 transition-colors"
-                    >
-                      <Plus size={11} />
-                      <span>Add Item</span>
-                    </button>
-                  </div>
-                  <ul className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2 text-xs font-mono text-slate-700 dark:text-slate-300">
-                    {(activeProject.materialsAndManufacturing || []).map((item, idx) => (
-                      <li key={idx} className="group/mat flex items-start gap-2">
-                        <span className="text-slate-400 dark:text-slate-600 font-bold select-none pt-0.5">
-                          •
-                        </span>
-                        <AutoTextarea
-                          value={item}
-                          onChange={(e) => {
-                            const next = [
-                              ...(activeProject.materialsAndManufacturing || []),
-                            ];
-                            next[idx] = e.target.value;
-                            updateActiveProject((p) => ({
-                              ...p,
-                              materialsAndManufacturing: next,
-                            }));
-                          }}
-                          className="text-xs font-mono text-slate-700 dark:text-slate-300"
-                        />
-                        <button
-                          type="button"
-                          onClick={() =>
-                            updateActiveProject((p) => ({
-                              ...p,
-                              materialsAndManufacturing: (
-                                p.materialsAndManufacturing || []
-                              ).filter((_, i) => i !== idx),
-                            }))
-                          }
-                          className="opacity-0 group-hover/mat:opacity-100 focus:opacity-100 p-1 rounded bg-slate-100 dark:bg-slate-800 hover:bg-rose-600 hover:text-white text-slate-400 cursor-pointer shrink-0 transition-opacity"
-                          aria-label="Delete material item"
+                          materialsAndManufacturing: moveItem(
+                            p.materialsAndManufacturing || [],
+                            from,
+                            to
+                          ),
+                        }));
+
+                      return (
+                        <li
+                          key={idx}
+                          ref={reorder.registerItem('materials', idx)}
+                          style={matDrag.dragStyle}
+                          className="group/mat relative flex items-start gap-1.5 rounded-lg"
                         >
-                          <Trash2 size={10} />
-                        </button>
-                      </li>
-                    ))}
+                          {renderDropIndicator('grid', matDrag.dropPosition)}
+                          <button
+                            type="button"
+                            {...reorder.getHandleProps({
+                              groupKey: 'materials',
+                              index: idx,
+                              count: matCount,
+                              axis: 'grid',
+                              itemLabel: `material item ${idx + 1}`,
+                              onReorder: handleReorderMat,
+                            })}
+                            className="touch-none select-none cursor-grab p-0.5 mt-0.5 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-100 opacity-45 group-hover/mat:opacity-100 focus:opacity-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 shrink-0"
+                            style={{ WebkitUserSelect: 'none' }}
+                            title="Drag to reorder material item"
+                            aria-label={`Reorder material item ${idx + 1}`}
+                          >
+                            <GripVertical size={12} />
+                          </button>
+                          <span className="text-slate-400 dark:text-slate-600 font-bold select-none pt-0.5">
+                            •
+                          </span>
+                          <AutoTextarea
+                            value={item}
+                            onChange={(e) => {
+                              const next = [
+                                ...(activeProject.materialsAndManufacturing || []),
+                              ];
+                              next[idx] = e.target.value;
+                              updateActiveProject((p) => ({
+                                ...p,
+                                materialsAndManufacturing: next,
+                              }));
+                            }}
+                            className="text-xs font-mono text-slate-700 dark:text-slate-300 flex-1 min-w-0"
+                          />
+                          <div className="opacity-0 group-hover/mat:opacity-100 focus-within:opacity-100 flex items-center gap-0.5 shrink-0 transition-opacity pt-0.5">
+                            {renderStepButtons(
+                              'grid',
+                              idx,
+                              matCount,
+                              `material item ${idx + 1}`,
+                              handleReorderMat,
+                              { compact: true }
+                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateActiveProject((p) => ({
+                                  ...p,
+                                  materialsAndManufacturing: (
+                                    p.materialsAndManufacturing || []
+                                  ).filter((_, i) => i !== idx),
+                                }))
+                              }
+                              className="p-0.5 rounded bg-slate-100 dark:bg-slate-800 hover:bg-rose-600 hover:text-white text-slate-400 cursor-pointer shrink-0"
+                              aria-label="Delete material item"
+                            >
+                              <Trash2 size={10} />
+                            </button>
+                          </div>
+                        </li>
+                      );
+                    })}
                   </ul>
                 </div>
 
                 {/* Exact Engineering Challenges & Solutions */}
-                <div className="space-y-3 pt-2">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-xs font-mono font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                      Engineering Challenges &amp; Solutions
-                    </h3>
-                    <button
-                      type="button"
-                      onClick={() =>
+                <div
+                  className={`space-y-3 pt-2 transition-colors ${
+                    isChallengesHidden
+                      ? 'rounded-xl bg-amber-500/[0.06] dark:bg-amber-400/[0.05] p-3 -mx-3'
+                      : ''
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-xs font-mono font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                        Engineering Challenges &amp; Solutions
+                      </h3>
+                      {isChallengesHidden && renderHiddenBadge()}
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {renderVisibilityButton(
+                        isChallengesHidden,
+                        () =>
+                          toggleProjectSectionHidden(
+                            'keyChallenges',
+                            'Engineering Challenges & Solutions'
+                          ),
+                        'Engineering Challenges & Solutions'
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateActiveProject((p) => ({
+                            ...p,
+                            keyChallenges: [...(p.keyChallenges || []), ''],
+                          }))
+                        }
+                        className="px-2 py-1 rounded bg-slate-100 dark:bg-slate-800 hover:bg-blue-600 hover:text-white text-[11px] font-mono text-slate-600 dark:text-slate-300 cursor-pointer inline-flex items-center gap-1 transition-colors"
+                      >
+                        <Plus size={11} />
+                        <span>Add Challenge</span>
+                      </button>
+                    </div>
+                  </div>
+                  <ul
+                    className={`space-y-2.5 text-xs sm:text-sm text-slate-700 dark:text-slate-300 transition-opacity ${
+                      isChallengesHidden ? 'opacity-55 hover:opacity-85' : ''
+                    }`}
+                  >
+                    {(activeProject.keyChallenges || []).map((challenge, idx) => {
+                      const chCount = activeProject.keyChallenges?.length || 1;
+                      const chDrag = reorder.getItemDragState('challenges', idx);
+                      const handleReorderChallenge = (from: number, to: number) =>
                         updateActiveProject((p) => ({
                           ...p,
-                          keyChallenges: [...(p.keyChallenges || []), ''],
-                        }))
-                      }
-                      className="px-2 py-1 rounded bg-slate-100 dark:bg-slate-800 hover:bg-blue-600 hover:text-white text-[11px] font-mono text-slate-600 dark:text-slate-300 cursor-pointer inline-flex items-center gap-1 transition-colors"
-                    >
-                      <Plus size={11} />
-                      <span>Add Challenge</span>
-                    </button>
-                  </div>
-                  <ul className="space-y-2.5 text-xs sm:text-sm text-slate-700 dark:text-slate-300">
-                    {(activeProject.keyChallenges || []).map((challenge, idx) => (
-                      <li
-                        key={idx}
-                        className="group/ch bg-slate-100/60 dark:bg-slate-800/60 p-3 rounded-lg leading-relaxed flex items-start gap-2.5"
-                      >
-                        <span className="text-blue-500 dark:text-blue-400 font-bold select-none pt-0.5">
-                          •
-                        </span>
-                        <AutoTextarea
-                          value={challenge}
-                          onChange={(e) => {
-                            const next = [...(activeProject.keyChallenges || [])];
-                            next[idx] = e.target.value;
-                            updateActiveProject((p) => ({ ...p, keyChallenges: next }));
-                          }}
-                          className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed"
-                        />
-                        <button
-                          type="button"
-                          onClick={() =>
-                            updateActiveProject((p) => ({
-                              ...p,
-                              keyChallenges: (p.keyChallenges || []).filter(
-                                (_, i) => i !== idx
-                              ),
-                            }))
-                          }
-                          className="opacity-0 group-hover/ch:opacity-100 focus:opacity-100 p-1 rounded bg-white/80 dark:bg-slate-900/80 hover:bg-rose-600 hover:text-white text-slate-400 cursor-pointer shrink-0 transition-opacity"
-                          aria-label="Delete challenge"
+                          keyChallenges: moveItem(p.keyChallenges || [], from, to),
+                        }));
+
+                      return (
+                        <li
+                          key={idx}
+                          ref={reorder.registerItem('challenges', idx)}
+                          style={chDrag.dragStyle}
+                          className="group/ch relative bg-slate-100/60 dark:bg-slate-800/60 p-3 rounded-lg leading-relaxed flex items-start gap-2"
                         >
-                          <Trash2 size={11} />
-                        </button>
-                      </li>
-                    ))}
+                          {renderDropIndicator('vertical', chDrag.dropPosition)}
+                          <button
+                            type="button"
+                            {...reorder.getHandleProps({
+                              groupKey: 'challenges',
+                              index: idx,
+                              count: chCount,
+                              axis: 'vertical',
+                              itemLabel: `challenge ${idx + 1}`,
+                              onReorder: handleReorderChallenge,
+                            })}
+                            className="touch-none select-none cursor-grab p-0.5 mt-0.5 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-100 opacity-45 group-hover/ch:opacity-100 focus:opacity-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 shrink-0"
+                            style={{ WebkitUserSelect: 'none' }}
+                            title="Drag to reorder challenge"
+                            aria-label={`Reorder challenge ${idx + 1}`}
+                          >
+                            <GripVertical size={13} />
+                          </button>
+                          <span className="text-blue-500 dark:text-blue-400 font-bold select-none pt-0.5">
+                            •
+                          </span>
+                          <AutoTextarea
+                            value={challenge}
+                            onChange={(e) => {
+                              const next = [...(activeProject.keyChallenges || [])];
+                              next[idx] = e.target.value;
+                              updateActiveProject((p) => ({ ...p, keyChallenges: next }));
+                            }}
+                            className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed flex-1 min-w-0"
+                          />
+                          <div className="opacity-0 group-hover/ch:opacity-100 focus-within:opacity-100 flex items-center gap-0.5 shrink-0 transition-opacity pt-0.5">
+                            {renderStepButtons(
+                              'vertical',
+                              idx,
+                              chCount,
+                              `challenge ${idx + 1}`,
+                              handleReorderChallenge,
+                              { bgClass: 'bg-white/80 dark:bg-slate-900/80' }
+                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateActiveProject((p) => ({
+                                  ...p,
+                                  keyChallenges: (p.keyChallenges || []).filter(
+                                    (_, i) => i !== idx
+                                  ),
+                                }))
+                              }
+                              className="p-1 rounded bg-white/80 dark:bg-slate-900/80 hover:bg-rose-600 hover:text-white text-slate-400 cursor-pointer shrink-0"
+                              aria-label="Delete challenge"
+                            >
+                              <Trash2 size={11} />
+                            </button>
+                          </div>
+                        </li>
+                      );
+                    })}
                   </ul>
                 </div>
 
